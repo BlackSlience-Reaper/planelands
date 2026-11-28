@@ -716,7 +716,7 @@ export class Hud {
       const now = performance.now(), E = this._echo;
       if (!E || now - E.t > 700 || Math.abs(E.half - R * 1.25) > R * 0.2 || Math.hypot(E.e - pos[0], E.n - pos[1]) > R * 0.2) this._echo = this._rainEchoes(opts.rain, pos, R * 1.25, now, E && E.cv);
       const e = this._echo;
-      if (e.any) { const [ex, ey] = toPx(e.e - e.half, e.n + e.half); c.globalAlpha = 0.8; c.imageSmoothingEnabled = true; c.drawImage(e.cv, ex, ey, 2 * e.half * s, 2 * e.half * s); c.globalAlpha = 1; }
+      if (e.any) { const [ex, ey] = toPx(e.e - e.half, e.n + e.half); c.globalAlpha = 0.7; c.imageSmoothingEnabled = true; c.drawImage(e.cv, ex, ey, 2 * e.half * s, 2 * e.half * s); c.globalAlpha = 1; }
     }
     this._mapOverlays(c, toPx, s, rwy, plan, pos);
     c.restore();
@@ -789,10 +789,12 @@ export class Hud {
     let any = false;
     for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
       const v = rain(pos[0] - half + (i + 0.5) / N * 2 * half, pos[1] + half - (j + 0.5) / N * 2 * half);
-      if (!(v > 0.04)) continue;
+      // (light rain is left out and the echoes stay see-through: in a storm most of the scope is under some rain,
+      // and the ground picture, the runway and the plan have to stay readable through it)
+      if (!(v > 0.15)) continue;
       any = true;
       const o = (j * N + i) * 4, u = Math.min(1, v);
-      px[o] = u < 0.45 ? 60 : 255; px[o + 1] = u < 0.75 ? 230 - (u < 0.45 ? 0 : 60) : 70; px[o + 2] = u < 0.45 ? 110 : 40; px[o + 3] = Math.round(90 + 150 * u);
+      px[o] = u < 0.55 ? 60 : 255; px[o + 1] = u < 0.85 ? 230 - (u < 0.55 ? 0 : 60) : 70; px[o + 2] = u < 0.55 ? 110 : 40; px[o + 3] = Math.round(40 + 110 * u);
     }
     g.putImageData(img, 0, 0);
     return { cv, e: pos[0], n: pos[1], half, t, any };

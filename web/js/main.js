@@ -905,8 +905,9 @@ async function main() {
     sun.color.setRGB(T[0], T[1], T[2]);
     sun.intensity = U.uSunIntensity.value;
     nightFill.intensity = 0.3 * night;
-    // (and the clouds' own night light: inside a layer at night the view is a dark blue-grey mist, not black)
-    clouds.cu?.uNightGlow.value.set(0.0075, 0.0090, 0.0118).multiplyScalar(night);
+    // (and the clouds' own night light: inside a layer at night the view is a dark blue-grey mist, not black.
+    // Sized on the screen: 0.0075 still came out black after the tone curve's toe, this reads about 45-70 / 255)
+    clouds.cu?.uNightGlow.value.set(0.018, 0.022, 0.029).multiplyScalar(night);
     acLights.update(U.uTime.value, { gearPos: st?.gear ? st.gear.pos : 0, night, camera, on: !inCockpit });
     // shadow frustum: around the orbiter (and its ground shadow), or tight around the flight deck so
     // the window frames throw crisp sun patches into the cabin
