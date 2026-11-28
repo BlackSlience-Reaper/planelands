@@ -456,10 +456,8 @@ export class FlightSim {
       </div>
       <div id="fs-start" class="fs-modal"><div class="fs-box glass">
         <button class="fs-x" data-a="close" title="Esc">✕</button>
-        <h2>模拟飞行 <span class="dim">手动驾驶航天飞机返场着陆</span></h2>
-        <div class="fs-kindrow"><span class="fs-seg fs-kind" id="fs-kind">飞行<button data-id="glide" title="航天飞机的真实返场：没有发动机，从高空滑翔回来">无动力返场</button><button data-id="jet" title="假想：仿照苏联暴风雪号的大气层试验机 BTS-002，装四台涡喷发动机，从附近机场自己起飞，飞到着陆场上空关车，再滑翔进场着陆">喷气转场</button></span>
+        <div class="fs-kindrow"><h2>模拟飞行</h2><span class="fs-seg fs-kind" id="fs-kind"><button data-id="glide" title="航天飞机的真实返场：没有发动机，从高空滑翔回来">无动力返场</button><button data-id="jet" title="假想：仿照苏联暴风雪号的大气层试验机 BTS-002，装四台涡喷发动机，从附近机场自己起飞，飞到着陆场上空关车，再滑翔进场着陆">喷气转场</button></span>
           <span class="fs-kindnote dim" id="fs-kindnote"></span></div>
-        <h3>航线 <span class="dim">出发地 → 目的地</span></h3>
         <div class="fs-route">
           <canvas id="fs-map" title="点一下地图：从那里出发"></canvas>
           <div class="fs-rside">
@@ -471,18 +469,17 @@ export class FlightSim {
             <div class="fs-rinfo" id="fs-rinfo"></div>
           </div>
         </div>
-        <h3>燃油与配载</h3>
-        <div class="fs-envs fs-fuels" id="fs-fuel">${FUELS.map((e) => `<button data-id="${e.id}" title="${e.desc}"><b>${e.name}</b><span>${e.desc}</span></button>`).join('')}</div>
-        <h3>环境</h3>
-        <div class="fs-envs" id="fs-env">${ENVS.map((e) => `<button data-id="${e.id}" title="${e.desc}"><b>${e.name}</b><span>${e.desc}</span></button>`).join('')}</div>
+        <div class="fs-pick">
+          <label>配载</label><div class="fs-envs fs-fuels" id="fs-fuel">${FUELS.map((e) => `<button data-id="${e.id}" title="${e.desc}"><b>${e.name}</b></button>`).join('')}</div><em id="fs-fuel-desc"></em>
+          <label>环境</label><div class="fs-envs" id="fs-env">${ENVS.map((e) => `<button data-id="${e.id}" title="${e.desc}"><b>${e.name}</b></button>`).join('')}</div><em id="fs-env-desc"></em>
+        </div>
         <div class="fs-opts">
           <span class="fs-seg" id="fs-diff" title="操纵辅助和评分的严格程度">难度${DIFFICULTIES.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span>
           <span class="fs-seg" id="fs-inc" title="飞行中的意外：鸟撞、雷击、APU 故障、燃料泄漏、起落架卡住、爆胎">意外情况${INC_LEVELS.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span>
           <label>起始视角 <select id="fs-view"><option value="chase">机外追随</option><option value="cockpit">驾驶舱</option></select></label>
           <label><input type="checkbox" id="fs-voice"> 语音告警和高度播报（英文）</label>
         </div>
-        <div class="fs-keys">${KEYS.slice(0, 8).map(([k, t]) => `<span><kbd>${k}</kbd>${t}</span>`).join('')}</div>
-        <div class="fs-go"><button data-a="tutorial" title="第一次飞？一步步带你完成一次进近着陆">新手教程</button><button class="accent" data-a="start">开始飞行 <kbd>Enter</kbd></button></div>
+        <div class="fs-go"><span class="fs-hint dim">按键说明起飞后会显示几秒，飞行中按 <kbd>F1</kbd> 再看</span><button data-a="tutorial" title="第一次飞？一步步带你完成一次进近着陆">新手教程</button><button class="accent" data-a="start">开始飞行 <kbd>Enter</kbd></button></div>
       </div></div>
       <div id="fs-score" class="fs-modal"><div class="fs-box glass"><div id="fs-score-body"></div>
         <div class="fs-go"><button class="accent" data-a="restart">再飞一次 <kbd>R</kbd></button><button data-a="menu">换航线</button><button data-a="closescore">关闭</button></div>
@@ -540,7 +537,9 @@ export class FlightSim {
       b.blur();
     });
     this.el.map = q('#fs-map'); this.el.rinfo = q('#fs-rinfo');
-    q('#fs-dest-name').textContent = this.site.name_zh || this.world?.geo?.name || '';
+    // the site's buttons already name it: only "runway" here, the full name as a tooltip (one line instead of two)
+    q('#fs-dest-name').textContent = '跑道';
+    q('#fs-dest-name').title = this.site.name_zh || this.world?.geo?.name || '';
     this.depBtns = [...this.root.querySelectorAll('#fs-dep button')];
     this._mapInit();
     q('#fs-view').value = this.view;
@@ -560,7 +559,7 @@ export class FlightSim {
     this.el.start.classList.toggle('jet', jet);
     this.root.querySelectorAll('#fs-kind button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.kind));
     this.root.querySelector('#fs-kindnote').textContent = jet
-      ? '假想飞行：仿照暴风雪号试验机 BTS-002 装上四台喷气发动机，自己起飞、飞到着陆场上空关车，再滑翔着陆'
+      ? '假想机型：仿暴风雪号 BTS-002 装四台喷气发动机，自己起飞，到场上空关车后滑翔着陆'
       : '航天飞机的真实返场：没有发动机，一次进场的机会';
     this.root.querySelectorAll('#fs-jdep button').forEach((b) => {
       b.classList.toggle('on', b.dataset.id === this.jfrom);
@@ -574,6 +573,8 @@ export class FlightSim {
     this._mapDraw();
     this.root.querySelectorAll('#fs-env button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.env));
     this.root.querySelectorAll('#fs-fuel button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.fuel));
+    this.root.querySelector('#fs-env-desc').textContent = (ENVS.find((e) => e.id === this.env) || {}).desc || '';
+    this.root.querySelector('#fs-fuel-desc').textContent = (FUELS.find((e) => e.id === this.fuel) || {}).desc || '';
     this.root.querySelectorAll('#fs-inc button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.incLevel));
     this.root.querySelectorAll('#fs-diff button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.difficulty));
   }

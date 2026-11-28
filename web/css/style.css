@@ -688,3 +688,39 @@ body.flightsim.fs-sys:not(.fs-full) #fs-help { left: 286px; }
 #fs-help table.fs-jetkeys { display: none; margin-top: 6px; }
 #flightsim.jet #fs-help table.fs-jetkeys { display: table; }
 #fs-help th { text-align: left; padding: 4px 0 2px; font: 600 10.5px/1 var(--sans); letter-spacing: 0.1em; color: var(--accent); }
+
+/* ---- start dialog, compact: it has to fit a 1280 x 720 window (1080p at 150 %) with the start button in view.
+   Later than the rules above on purpose: same selectors, tighter values. */
+#fs-start .fs-box { padding: 12px 18px 0; }
+#fs-start .fs-kindrow { margin: 0 34px 10px 0; gap: 12px; }
+#fs-start .fs-kindrow h2 { margin: 0; white-space: nowrap; }
+#fs-start .fs-kind button:first-of-type { margin-left: 0; }
+#fs-start .fs-kindnote { flex: 1; min-width: 0; }
+#fs-start .fs-rside { gap: 6px; }
+#fs-start .fs-deps { gap: 3px 4px; }
+#fs-start .fs-deps > div { gap: 3px; }
+#fs-start .fs-deps button { padding: 3px 7px; gap: 1px; line-height: 1.25; }
+#fs-start .fs-dest { flex-wrap: nowrap; gap: 4px 6px; white-space: nowrap; }
+#fs-start .fs-dest .fs-seg button { padding: 4px 9px; }
+#fs-start #fs-dest-name { margin: 0 0 0 4px; font-weight: 400; font-size: 11.5px; color: var(--dim); }
+#fs-start .fs-rinfo { min-height: 96px; padding: 7px 10px; line-height: 1.45; }
+.fs-pick { display: grid; grid-template-columns: 34px 1fr; gap: 3px 4px; align-items: center; margin-top: 10px; }
+.fs-pick label { font-size: 10.5px; color: var(--dim); letter-spacing: 0.08em; }
+.fs-pick em { grid-column: 2; margin-bottom: 4px; font-style: normal; font-size: 10.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fs-pick .fs-envs { grid-template-columns: repeat(8, 1fr); gap: 4px; }
+.fs-pick .fs-fuels { grid-template-columns: repeat(6, 1fr); }
+.fs-pick .fs-envs button { align-items: center; text-align: center; padding: 6px 4px; line-height: 1.2; }
+#fs-start .fs-opts { margin-top: 8px; gap: 6px 18px; }
+/* the buttons stay in view when the dialog has to scroll (small windows, long airport lists) */
+.fs-go { position: sticky; bottom: 0; z-index: 1; align-items: center; margin: 10px -18px 0; padding: 9px 18px 11px; background: rgb(11, 16, 23); border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; }
+.fs-go button { padding: 8px 16px; }
+.fs-go .fs-hint { margin-right: auto; font-size: 11px; }
+#fs-score .fs-box { padding-bottom: 0; }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
+  .fs-pick .fs-envs { grid-template-columns: repeat(4, 1fr); }
+  .fs-pick .fs-fuels { grid-template-columns: repeat(3, 1fr); }
+  #fs-start .fs-dest { flex-wrap: wrap; white-space: normal; }
+  #fs-start .fs-kindrow { flex-wrap: wrap; }
+  .fs-go .fs-hint { display: none; }
+}
+#fs-score .fs-go { margin: 10px -20px 0; padding: 9px 20px 11px; }
