@@ -21,6 +21,12 @@ Phases
     INBOUND  along the extended centreline toward the runway, at the cruise altitude and speed
     RTO      rejected take-off: idle, full brakes
 
+Long-haul routes (sim/longhaul.py) fly two legs with this law.  mode "depart" (leg 1): the destination
+is the exit point near the edge of the origin's map - ENROUTE straight to it, climbing to the cruise
+altitude all the way, never ORBIT or INBOUND (the Simulator ends the leg there).  mode "arrive" (leg 2):
+the flight starts in the air at the edge of the destination's map, in ENROUTE, gear up, the throttle at
+thr0 - from there it is the jet ferry's own approach.
+
 Laws: the vertical channel commands a flight-path angle - the smaller of an altitude-capture law
 (climb rate from the altitude error) and a speed-on-pitch law (while the throttle is at full the
 speed sets the climb angle) - turned into an angle of attack through the trimmed lift curve plus a
@@ -77,11 +83,14 @@ class _Rwy:
 class PoweredGuidance:
     rate_hz = 10.0
 
-    def __init__(self, sim, dep: dict, dest: dict, cruise_alt: float):
+    def __init__(self, sim, dep: dict, dest: dict, cruise_alt: float, mode: str = "ferry", thr0: float = 0.75):
         """dep: take-off runway {c (E, N of the centre), d (unit, take-off direction), half (half length),
         elev, start (E, N of the take-off position)}; dest: landing end {end, thr (E, N), d (unit,
-        landing direction), elev}; cruise_alt: m MSL."""
+        landing direction), elev}; cruise_alt: m MSL.  mode: "ferry" | "depart" (dest: a pseudo runway
+        whose gate is the exit point) | "arrive" (airborne start, throttle thr0)."""
         self.sim = sim
+        self.mode = mode
+        self.thr0 = float(thr0)
         self.dep = dep
         self.dest = dest
         self.cruise_alt = float(cruise_alt)
@@ -94,11 +103,12 @@ class PoweredGuidance:
         self.reset()
 
     def reset(self):
-        self.phase = "HOLD"
-        self.gi = None             # speed-on-pitch integrator (flight-path angle, rad)
-        self.ti = None             # throttle integrator
+        air = self.mode == "arrive"
+        self.phase = "ENROUTE" if air else "HOLD"
+        self.gi = 0.0 if air else None     # speed-on-pitch integrator (flight-path angle, rad)
+        self.ti = self.thr0 if air else None   # throttle integrator
         self.gam_i = 0.0           # flight-path-angle loop integrator (rad)
-        self.gear = True
+        self.gear = not air
         self.orbit_dir = 1.0
         self.target_pt = None      # en-route waypoint: the gate, or the fix when arriving from the runway side
         self.must_gate = False     # after a go-around: back out to the gate / fix before joining the centreline
@@ -215,10 +225,10 @@ class PoweredGuidance:
         if ph == "CLIMB" and s.agl_gear > 150.0:
             self.phase = ph = "ENROUTE"
         if ph in ("ENROUTE", "CLIMB") and self.target_pt is None:
-            self.target_pt = self.gate if x < -GATE_D - 2000.0 else self.fix
+            self.target_pt = self.gate if (x < -GATE_D - 2000.0 or self.mode == "depart") else self.fix
         tp = self.target_pt if self.target_pt is not None else self.gate
         dg = float(math.hypot(tp[0] - s.pos[0], tp[1] - s.pos[1]))
-        if ph == "ENROUTE" and dg < 3000.0:
+        if ph == "ENROUTE" and dg < 3000.0 and self.mode != "depart":
             if h < hc - 400.0:
                 self.phase = ph = "ORBIT"
                 self.orbit_dir = 1.0 if y < 0.0 else -1.0       # circle toward the centreline side
@@ -228,7 +238,7 @@ class PoweredGuidance:
         if ph == "ORBIT" and h >= hc - 150.0:
             self.phase = ph = "ENROUTE"
             self.target_pt = None
-        if ph == "ENROUTE" and not self.must_gate:
+        if ph == "ENROUTE" and not self.must_gate and self.mode != "depart":
             # between the gate and the runway, near the centreline and flying toward the runway: join it
             along = abs(_wrap(s.track - math.degrees(self.dest_rwy.heading))) < 60.0
             if -GATE_D < x < -6000.0 and abs(y) < 4000.0 and h >= hc - 400.0 and along:

@@ -29,6 +29,7 @@ import { AdjustPanel } from './ui/adjust.js';
 import { Meds } from './ui/meds.js';
 import { Cockpit } from './world/cockpit.js';
 import { FlightSim } from './ui/flightsim.js';
+import { LongHaul, crossingPending } from './ui/longhaul.js';
 import { Tutorial } from './ui/tutorial.js';
 import { Replay } from './ui/replay.js';
 import { fetchRealWeather } from './world/real_weather.js';
@@ -79,6 +80,8 @@ async function main() {
     spawn: qs.get('spawn') || 'feasible',
   });
 
+  // long haul (ui/longhaul.js): a crossing carried over the reload for this site shows at once, over the loading
+  const longhaul = new LongHaul();
   ld('加载世界数据…', 0.02);
   const A = await loadAssets((name, f) => ld(`加载${name}… ${Math.round(f * 100)}%`, 0.05 + 0.5 * f));
   await nextFrame();
@@ -340,7 +343,8 @@ async function main() {
     }
     if (fieldWant && m.id === fieldWant) {
       ld(`${siteName(m.id)}已就绪，正在载入场景…`, 0.3);
-      sessionStorage.setItem('pl.fs.reopen', m.id);
+      // (not after leg 1 of a long-haul route: the crossing screen goes on there and starts leg 2 itself)
+      if (!crossingPending()) sessionStorage.setItem('pl.fs.reopen', m.id);
       const u = new URL(location.href);
       u.searchParams.set('field', m.id);
       location.replace(u.href);
@@ -571,6 +575,7 @@ async function main() {
         .catch((e) => { toast(`${e.message}，沿用当前天气`, 'warn', 7000); }),
     },
   });
+  flightsim.lh = longhaul;
   // route previews of the start dialog share the spawn_check answers with the spawn panel (told apart by id)
   { const panelCheck = link.onSpawnCheck; link.onSpawnCheck = (m) => { if (!flightsim.onCheck(m)) panelCheck?.(m); }; }
   // the lesson always flies the same thing: the straight-in approach on a calm clear day with nothing to manage
@@ -765,6 +770,7 @@ async function main() {
   setTimeout(() => $('#loading').classList.add('done'), 250);
   // reloaded for another landing site from the flight-sim dialog: back in the dialog, at the new site; the
   // route preview is asked again once the simulator link is up (open() re-sends it)
+  longhaul.attach(flightsim, link, A.field, { switchField, toast });
   if (sessionStorage.getItem('pl.fs.reopen') === A.field) {
     sessionStorage.removeItem('pl.fs.reopen');
     flightsim.open();

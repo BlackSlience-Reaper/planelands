@@ -131,6 +131,85 @@
       "airports": [
         {"id": "hmn", "icao": "KHMN", "name_zh": "霍洛曼空军基地", "desc_zh": "东面 30 km、海拔 1240 m 的空军基地，3.9 km 跑道：高原起飞，滑跑很长。", "lat": 32.849469, "lon": -106.103975, "heading_deg": 259.41, "length": 3939, "width": 45.7, "elev": 1241.1, "ends": ["07", "25"]}
       ]
+    },
+    {
+      "id": "pvg",
+      "name": "Shanghai Pudong International Airport - Runway 17L/35R",
+      "name_zh": "上海浦东国际机场 17L/35R 跑道",
+      "short_zh": "上海浦东",
+      "_doc": "What-if site of the long-haul jet-ferry routes (\"routes\" below): no Shuttle ever landed in China. The westernmost runway, 17L/35R, 4,000 x 60 m, concrete. Centre and true heading from the OurAirports runway-end coordinates (17L 31.161301 121.786003, 35R 31.127001 121.799004, both 10 ft). The elevation is the DEM mean along the runway. Flat reclaimed land of the Yangtze delta; the East China Sea begins ~3 km east of the runway.",
+      "world": {
+        "geo": {"name": "Shanghai Pudong RWY 17L/35R", "lat": 31.144151, "lon": 121.792503},
+        "runway": {
+          "name": "PVG",
+          "elevation": 3.0,
+          "heading_deg": 342.03,
+          "_heading_doc": "true heading of the RWY 35R landing direction (pointing NNW). RWY 17L is the reciprocal (162.03 deg).",
+          "length": 4010.0,
+          "width": 60.0,
+          "overrun": 300.0,
+          "ends": ["17L", "35R"]
+        }
+      },
+      "places": [
+        {"id": "lujiazui", "group": "近场", "name_zh": "陆家嘴", "lat": 31.2397, "lon": 121.4998, "desc_zh": "黄浦江拐弯处的东方明珠和三座摩天楼：从市中心上空向东飞回浦东。"},
+        {"id": "dishui", "group": "近场", "name_zh": "滴水湖", "lat": 30.8990, "lon": 121.9320, "desc_zh": "临港新城中心的圆形人工湖，在机场南面 30 km 的海边。"},
+        {"id": "dongtan", "group": "近场", "name_zh": "崇明东滩", "lat": 31.5100, "lon": 121.9400, "desc_zh": "长江口的湿地保护区，候鸟的中转站：从北面跨过长江口。"},
+        {"id": "hongqiao", "group": "近场", "name_zh": "虹桥枢纽", "lat": 31.1979, "lon": 121.3363, "desc_zh": "上海的另一座机场和高铁站，在正西 44 km：横穿整座城市飞来。"},
+        {"id": "sheshan", "group": "远场", "name_zh": "佘山天文台", "lat": 31.0960, "lon": 121.1870, "desc_zh": "上海平原上难得的小山，山顶有百年天文台：从西面 58 km 飞来。"},
+        {"id": "yangshan", "group": "远场", "name_zh": "洋山深水港", "lat": 30.6280, "lon": 122.0640, "desc_zh": "东海大桥那头的海岛集装箱港：从南面海上飞回来。"},
+        {"id": "chongming", "group": "远场", "name_zh": "崇明岛", "lat": 31.6230, "lon": 121.3970, "desc_zh": "长江口的冲积岛，中国第三大岛：从西北面越过长江。"},
+        {"id": "taicang", "group": "远场", "name_zh": "太仓", "lat": 31.4590, "lon": 121.1300, "desc_zh": "长江南岸的港口城市：从西北面沿江而下。"},
+        {"id": "qidong", "group": "远场", "name_zh": "启东", "lat": 31.8080, "lon": 121.6570, "desc_zh": "长江北岸江海交汇的地方，在正北 75 km。"},
+        {"id": "eastsea", "group": "远场", "name_zh": "东海上空", "lat": 31.2500, "lon": 122.6000, "desc_zh": "长江口外 80 km 的东海：朝海岸线飞回来。"}
+      ],
+      "airports": [
+        {"id": "sha", "icao": "ZSSS", "name_zh": "上海虹桥国际机场", "desc_zh": "正西 44 km 的老机场，3.4 km 的南北向跑道：横穿整座城市飞向海边。", "lat": 31.19785, "lon": 121.335999, "heading_deg": 356.81, "length": 3419, "width": 45.0, "elev": 2.4, "ends": ["18L", "36R"]}
+      ]
+    },
+    {
+      "id": "nrt",
+      "name": "Narita International Airport - Runway 16R/34L",
+      "name_zh": "东京成田国际机场 16R/34L 跑道",
+      "short_zh": "东京成田",
+      "_doc": "What-if site of the long-haul jet-ferry routes (no Shuttle ever landed in Japan). Runway A, 16R/34L, 4,000 x 60 m. Centre and true heading from the OurAirports runway-end coordinates (16R 35.774389 140.368292 130 ft, 34L 35.743322 140.390739 139 ft). The elevation is the DEM mean along the runway. The Shimosa plateau (~40 m) cut by valleys; the Pacific (Kujukuri beach) 20 km south-east, Tokyo 55 km west.",
+      "world": {
+        "geo": {"name": "Narita RWY 16R/34L", "lat": 35.758855, "lon": 140.379515},
+        "runway": {
+          "name": "NRT",
+          "elevation": 41.0,
+          "heading_deg": 329.62,
+          "_heading_doc": "true heading of the RWY 34L landing direction (pointing NNW). RWY 16R is the reciprocal (149.62 deg).",
+          "length": 4005.0,
+          "width": 60.0,
+          "overrun": 300.0,
+          "ends": ["16R", "34L"]
+        }
+      },
+      "places": [
+        {"id": "kujukuri", "group": "近场", "name_zh": "九十九里滨", "lat": 35.5500, "lon": 140.4700, "desc_zh": "太平洋边 60 km 长的沙滩：从东南面的海边飞进来。"},
+        {"id": "kasumigaura", "group": "近场", "name_zh": "霞浦", "lat": 36.0400, "lon": 140.3900, "desc_zh": "日本第二大湖，在正北 31 km。"},
+        {"id": "kashima", "group": "近场", "name_zh": "鹿岛港", "lat": 35.9690, "lon": 140.6310, "desc_zh": "利根川口北面的临海工业区和港口。"},
+        {"id": "makuhari", "group": "近场", "name_zh": "幕张新都心", "lat": 35.6480, "lon": 140.0350, "desc_zh": "东京湾边的会展中心和海滨新城。"},
+        {"id": "choshi", "group": "近场", "name_zh": "犬吠埼", "lat": 35.7076, "lon": 140.8686, "desc_zh": "关东最东端的灯塔，伸进太平洋的海角。"},
+        {"id": "skytree", "group": "远场", "name_zh": "东京晴空塔", "lat": 35.7101, "lon": 139.8107, "desc_zh": "634 m 高的电视塔：从东京上空向东飞回来。"},
+        {"id": "tokyo", "group": "远场", "name_zh": "东京站", "lat": 35.6812, "lon": 139.7671, "desc_zh": "丸之内的红砖车站，在正西 56 km。"},
+        {"id": "haneda", "group": "远场", "name_zh": "羽田机场", "lat": 35.5494, "lon": 139.7798, "desc_zh": "东京湾边的另一座国际机场：从西南面越过东京湾和千叶。"},
+        {"id": "tsukuba", "group": "远场", "name_zh": "筑波山", "lat": 36.2253, "lon": 140.1067, "desc_zh": "关东平原上的双峰山，877 m，山下是 JAXA 的筑波航天中心。"},
+        {"id": "aqualine", "group": "远场", "name_zh": "海萤火虫", "lat": 35.4640, "lon": 139.8750, "desc_zh": "东京湾跨海公路中间的人工岛：从海湾上空飞来。"},
+        {"id": "mito", "group": "远场", "name_zh": "水户", "lat": 36.3659, "lon": 140.4710, "desc_zh": "茨城县的县城，在正北 68 km。"}
+      ],
+      "airports": [
+        {"id": "hnd", "icao": "RJTT", "name_zh": "东京羽田国际机场", "desc_zh": "西南 59 km 的东京湾边，3.4 km 的 C 跑道：越过千叶飞向成田。", "lat": 35.552796, "lon": 139.795844, "heading_deg": 330.02, "length": 3364, "width": 60.0, "elev": 7.6, "ends": ["16L", "34R"]},
+        {"id": "ibr", "icao": "RJAH", "name_zh": "茨城机场（百里基地）", "desc_zh": "北面 47 km 的军民合用机场，2.7 km 跑道，就在霞浦湖边。", "lat": 36.181161, "lon": 140.415557, "heading_deg": 199.79, "length": 2705, "width": 45.0, "elev": 32.0, "ends": ["03R", "21L"]}
+      ]
     }
+  ],
+  "_routes_doc": "routes: the long-haul jet-ferry flights between two sites (sim/longhaul.py, web/js/ui/longhaul.js): take-off from the 'from' site's own runway and climb out to the edge of its map (leg 1), the ocean crossing computed and shown time-compressed with air-to-air refuellings (cruise), then the 'to' site's approach from the edge of its map (leg 2). Both sites need their terrain (python -m worldgen.build --field <id>). group: the route dialog's heading.",
+  "routes": [
+    {"id": "pvg-nrt", "group": "中国 → 日本", "from": "pvg", "to": "nrt", "name_zh": "上海浦东 → 东京成田", "desc_zh": "横跨东海，经九州以南沿日本列岛的太平洋一侧向东北飞，从东京湾方向进场。"},
+    {"id": "pvg-edw", "group": "中国 → 美国", "from": "pvg", "to": "edw", "name_zh": "上海浦东 → 爱德华兹", "desc_zh": "跨太平洋：沿大圆航线北上经日本、阿留申群岛以南，从加州北部的内华达山脉方向飞进莫哈韦沙漠。"},
+    {"id": "nrt-ksc", "group": "日本 → 美国", "from": "nrt", "to": "ksc", "name_zh": "东京成田 → 肯尼迪", "desc_zh": "最长的一条：越过北太平洋和阿拉斯加，斜穿整个北美大陆，从北面沿佛罗里达半岛飞到卡纳维拉尔角。"},
+    {"id": "nrt-pvg", "group": "日本 → 中国", "from": "nrt", "to": "pvg", "name_zh": "东京成田 → 上海浦东", "desc_zh": "回程：沿日本南岸向西南飞，越过东海，从长江口外的海上进场。"}
   ]
 }

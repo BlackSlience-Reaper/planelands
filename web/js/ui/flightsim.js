@@ -11,6 +11,7 @@
 // the guidance keeps running and its command arrives as st.fd (flight director).
 import { airportRunway } from '../world/airport.js';
 import { drawDebrief } from './debrief.js';
+import { drawRouteMap, routeButtons, routeInfo as lhRouteInfo, fmtH, fmtKm } from './longhaul.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
@@ -374,7 +375,14 @@ export class FlightSim {
     if (!Array.isArray(this.pick)) this.pick = null;
     if (this.from === 'pick' && !this.pick) this.from = 'approach';
     // jet ferry (sim/engines.py): the flight type and its departure ('local' = take off from the site's own runway)
-    this.kind = localStorage.getItem(this._key('kind')) === 'jet' ? 'jet' : 'glide';
+    this.kind = { jet: 'jet', long: 'long' }[localStorage.getItem(this._key('kind'))] || 'glide';
+    // long-haul routes between two sites (ui/longhaul.js): offered where the simulator can switch sites
+    this.lhOk = sites.length > 1; this.defaultField = defaultField;
+    if (this.kind === 'long' && !this.lhOk) this.kind = 'glide';
+    this.lroute = localStorage.getItem('pl.fs.lroute') || 'pvg-edw';
+    this.lhPlans = null; this._lhMap = { redraw: () => this._mapDraw() };
+    this.lh = null;                    // the LongHaul controller (main.js)
+    this._lhLeg2 = null;               // leg 2 of a long-haul route being flown: { route, carry } (startLongArrival)
     this.airports = (this.site.airports || []).map((a) => ({ ...a, rw: world?.geo ? airportRunway(a, world.geo) : null }));
     this.jfrom = localStorage.getItem(this._key('jfrom')) || 'local';
     if (this.jfrom !== 'local' && !this.airports.some((a) => a.id === this.jfrom)) this.jfrom = 'local';
@@ -471,7 +479,7 @@ export class FlightSim {
       </div>
       <div id="fs-start" class="fs-modal"><div class="fs-box glass">
         <button class="fs-x" data-a="close" title="Esc">✕</button>
-        <div class="fs-kindrow"><h2>模拟飞行</h2><span class="fs-seg fs-kind" id="fs-kind"><button data-id="glide" title="航天飞机的真实返场：没有发动机，从高空滑翔回来">无动力返场</button><button data-id="jet" title="假想：仿照苏联暴风雪号的大气层试验机 BTS-002，装四台涡喷发动机，从附近机场自己起飞，飞到着陆场上空关车，再滑翔进场着陆">喷气转场</button></span>
+        <div class="fs-kindrow"><h2>模拟飞行</h2><span class="fs-seg fs-kind" id="fs-kind"><button data-id="glide" title="航天飞机的真实返场：没有发动机，从高空滑翔回来">无动力返场</button><button data-id="jet" title="假想：仿照苏联暴风雪号的大气层试验机 BTS-002，装四台涡喷发动机，从附近机场自己起飞，飞到着陆场上空关车，再滑翔进场着陆">喷气转场</button>${this.lhOk ? '<button data-id="long" title="喷气转场的跨洲版：在一个着陆场起飞爬升，跨洋巡航按时间压缩（沿途空中加油），到另一个着陆场进场着陆">长线航程</button>' : ''}</span>
           <span class="fs-kindnote dim" id="fs-kindnote"></span></div>
         <div class="fs-route">
           <canvas id="fs-map" title="点一下地图：从那里出发"></canvas>
@@ -479,6 +487,7 @@ export class FlightSim {
             <div class="fs-deps" id="fs-dep">${['五边', '近场', '远场', '自选'].map((g) => `<label>${g}</label><div>${this.deps.filter((d) => d.group === g).map((d) => `<button data-id="${d.id}" title="${d.desc}"><b>${d.name}</b><em></em></button>`).join('')}</div>`).join('')}</div>
             <div class="fs-deps fs-jdeps" id="fs-jdep"><label>本场</label><div><button data-id="local" title="从着陆场自己的跑道起飞，飞一圈回来"><b>本场起落</b><em></em></button></div>
               <label>机场</label><div>${this.airports.map((a) => `<button data-id="${a.id}" title="${a.desc_zh || ''}"><b>${a.name_zh}</b><em></em></button>`).join('') || '<span class="dim">这个着陆场附近没有可用的机场</span>'}</div></div>
+            <div class="fs-deps fs-ldeps" id="fs-ldep"></div>
             <div class="fs-dest"><span class="fs-lbl">目的地</span><span class="fs-seg fs-sites" id="fs-site">${(this.sites.length ? this.sites : [this.site]).map((x) => `<button data-id="${x.id}" title="${x.name_zh || x.name || x.id}${x.id === this.field ? '（当前着陆场）' : '：切换后重新载入场景，再接着选航线'}">${x.short_zh || x.name_zh || x.id}</button>`).join('')}</span>
               <b id="fs-dest-name" class="fs-lbl"></b><span class="fs-seg" id="fs-rwy"><button data-id="auto" title="由制导按风向选：顶风的一头">自动（顶风）</button>${(this.world?.runway?.ends || []).map((e) => `<button data-id="${e}">${e}</button>`).join('')}</span></div>
             <div class="fs-rinfo" id="fs-rinfo"></div>
@@ -539,6 +548,7 @@ export class FlightSim {
         this.from = b.dataset.id; this._syncDialog(); return;
       }
       if (b.closest('#fs-jdep')) { this.jfrom = b.dataset.id; this._syncDialog(); return; }
+      if (b.closest('#fs-ldep')) { this.lroute = b.dataset.id; localStorage.setItem('pl.fs.lroute', this.lroute); this._syncDialog(); return; }
       if (b.parentElement.id === 'fs-kind') { this.kind = b.dataset.id; this._checkKey = ''; this._syncDialog(); return; }
       if (b.parentElement.id === 'fs-rwy') { this.rwy = b.dataset.id; this._syncDialog(); return; }
       if (b.parentElement.id === 'fs-site') { if (b.dataset.id !== this.field) this.hooks.switchField?.(b.dataset.id); return; }
@@ -589,12 +599,15 @@ export class FlightSim {
       const d = this.deps.find((x) => x.id === b.dataset.id), g = this._geom(d);
       b.querySelector('em').textContent = g ? `${COMPASS[Math.round(g.brg / 45) % 8]} ${Math.round(g.dist / 1000)} km` : d.level || '';
     });
-    const jet = this.kind === 'jet';
+    const jet = this.kind === 'jet', long = this.kind === 'long';
     this.el.start.classList.toggle('jet', jet);
+    this.el.start.classList.toggle('long', long);
     this.root.querySelectorAll('#fs-kind button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.kind));
-    this.root.querySelector('#fs-kindnote').textContent = jet
-      ? '假想机型：仿暴风雪号 BTS-002 装四台喷气发动机，自己起飞，到场上空关车后滑翔着陆'
-      : '航天飞机的真实返场：没有发动机，一次进场的机会';
+    this.root.querySelector('#fs-kindnote').textContent = long
+      ? '同一架喷气轨道器飞跨洲航线：起飞爬升和进场着陆真飞，中间的跨洋巡航按时间压缩'
+      : jet ? '假想机型：仿暴风雪号 BTS-002 装四台喷气发动机，自己起飞，到场上空关车后滑翔着陆'
+        : '航天飞机的真实返场：没有发动机，一次进场的机会';
+    if (long) this._lhButtons();
     this.root.querySelectorAll('#fs-jdep button').forEach((b) => {
       b.classList.toggle('on', b.dataset.id === this.jfrom);
       const a = this.airports.find((x) => x.id === b.dataset.id), r = a?.rw;
@@ -658,6 +671,11 @@ export class FlightSim {
   _spawn(g) { return { e: Math.round(g.e), n: Math.round(g.n), alt: 'auto', heading_deg: 'runway', gamma_deg: -8 }; }
   /** the simulator's reset fields for the route in the dialog */
   _resetMsg() {
+    if (this._lhLeg2 && !this._lesson) {
+      // long haul leg 2: from the entry point of this site's map (the cruise leg 1 handed over)
+      return { powered: { longhaul: { route: this._lhLeg2.route, leg: 2, carry: this._lhLeg2.carry } }, rwy: this.rwy === 'auto' ? 'wind' : this.rwy, minutes: 16 };
+    }
+    if (this.kind === 'long' && !this._lesson) return { powered: { longhaul: this.lroute }, rwy: 'wind', minutes: 20 };
     if (this.kind === 'jet' && !this._lesson) {
       const c = this._pwc && this._pwc.key === this._routeKey() ? this._pwc : null;
       return { powered: { airport: this.jfrom }, rwy: this.rwy === 'auto' ? 'wind' : this.rwy, minutes: c ? c.eta / 60 : 15 };
@@ -671,6 +689,7 @@ export class FlightSim {
     return { scenario: 'custom', rwy, spawn: this._spawn(g), minutes: eta ? eta / 60 : 2.5 + g.dist / 14000 };
   }
   _routeKey() {
+    if (this.kind === 'long') return 'long';
     if (this.kind === 'jet') return `jet|${this.jfrom}|${this.rwy}`;
     return `${this.from}|${this.rwy}|${this.from === 'pick' && this.pick ? this.pick.join(',') : ''}`;
   }
@@ -679,6 +698,13 @@ export class FlightSim {
     const key = this._routeKey();
     if (key === this._checkKey) return;
     this._checkKey = key;
+    if (this.kind === 'long') {
+      // long-haul routes: the simulator plans them all at once (sim/longhaul.py)
+      if (!this.link.connected) return;
+      this._pwcId += 1;
+      this.link.send({ type: 'sim', action: 'pw_check', id: `fs:${this._pwcId}:${key}`, powered: { longhaul: '*' } });
+      return;
+    }
     if (this.kind === 'jet') {
       // powered route: the simulator lays it out (take-off runway, cruise altitude, distance, time, fuel)
       if (!this.link.connected) { this._pwc = null; return; }
@@ -703,13 +729,45 @@ export class FlightSim {
   onPwCheck(m) {
     if (typeof m.id !== 'string' || !m.id.startsWith('fs:')) return;
     const key = m.id.split(':').slice(2).join(':');
+    if (m.lh) {
+      if (m.routes) { this.lhPlans = m.routes; this._lhHtml = null; }
+      if (this.kind === 'long') { this._lhButtons(); this._routeInfo(); this._mapDraw(); }
+      return;
+    }
     if (key === this._routeKey()) { this._pwc = { ...m, key }; this._routeInfo(); this._mapDraw(); }
+  }
+  // ------------------------------------------------------------------ long-haul routes (ui/longhaul.js)
+  _lhPlan() { return (this.lhPlans || []).find((p) => p.route === this.lroute) || null; }
+  _lhSite(id) { const s = this.sites.find((x) => x.id === id); return s ? s.short_zh || s.name_zh || id : id; }
+  _lhButtons() {
+    const el = this.root.querySelector('#fs-ldep');
+    if (!this.lhPlans) { if (!this._lhHtml) el.innerHTML = `<span class="dim">${this.link.connected ? '正在读取航线…' : '长线航程需要连接 Python 仿真后端'}</span>`; return; }
+    if (!this.lhPlans.some((p) => p.route === this.lroute) && this.lhPlans.length) this.lroute = this.lhPlans[0].route;
+    if (!this._lhHtml) { this._lhHtml = routeButtons(this.lhPlans); el.innerHTML = this._lhHtml; }
+    el.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.id === this.lroute));
+  }
+  /** what leg 2 of a crossing takes over from this page (the dialog's choices) */
+  lhSettings() { return { fuel: this.fuel, incLevel: this.incLevel, view: this.view, rwy: this.rwy }; }
+  /** leg 1 over: the crossing screen covers the flight */
+  lhSuspend() { this.audio.silence(); this.engAudio.update(null); this.pause(false); this.el.score.classList.remove('on'); }
+  /** leg 2 of a long-haul route (ui/longhaul.js, after the crossing): the flight goes on from the entry point */
+  startLongArrival(s) {
+    const set = s.settings || {};
+    if (set.fuel) this.fuel = set.fuel;
+    if (set.incLevel) this.incLevel = set.incLevel;
+    if (set.view) this.view = set.view;
+    this.kind = 'long'; this.lroute = s.route;
+    this._lhLeg2 = { route: s.route, carry: { cruise: s.cruise, leg1: s.leg1 }, name: s.name };
+    this.start({ lhLeg2: true });
+    this.hooks.toast(`${s.to_zh}到了：${fmtKm(s.cruise.dist)} km 的跨洋巡航飞了 ${fmtH(s.cruise.time)}，空中加油 ${s.cruise.n_refuel} 次。从这里接着飞进场`, 'info', 9000);
   }
   _jdepName() {
     if (this.jfrom === 'local') return `${this.site.short_zh || this.site.name_zh || ''}本场`;
     return (this.airports.find((a) => a.id === this.jfrom) || {}).name_zh || this.jfrom;
   }
   _routeName() {
+    if (this._lhLeg2 && !this._lesson) return `长线航程：${this._lhLeg2.name}`;
+    if (this.kind === 'long' && !this._lesson) return `长线航程：${this._lhPlan()?.name_zh || this.lroute}`;
     if (this.kind === 'jet' && !this._lesson) {
       const c = this._pwc && this._pwc.key === this._routeKey() ? this._pwc : null;
       const rwy = this.rwy !== 'auto' ? this.rwy : c ? c.dest : null;
@@ -720,6 +778,11 @@ export class FlightSim {
     return `${d.id === 'pick' ? '自选位置' : d.name} → ${this.site.short_zh || this.site.name_zh || ''}${rwy ? ` ${rwy} 号跑道` : ''}`;
   }
   _routeInfo() {
+    if (this.kind === 'long') {
+      const p = this._lhPlan();
+      this.el.rinfo.innerHTML = `<b>${this._routeName()}</b>` + (p ? lhRouteInfo(p, this.field, (id) => this._lhSite(id)) : `<em>${this.link.connected ? '正在计算航线…' : '离线预览'}</em>`) + this._bestHtml();
+      return;
+    }
     if (this.kind === 'jet') { this._jetInfo(); return; }
     const d = this._dep(), g = this._geom(d), el = this.el.rinfo;
     const c = this._check && this._check.key === this._routeKey() ? this._check : null;
@@ -763,6 +826,7 @@ export class FlightSim {
     cv.addEventListener('mousemove', (ev) => { const h = at(ev).place; if ((h && h.id) !== this._hover) { this._hover = h && h.id; this._mapDraw(); } });
     cv.addEventListener('mouseleave', () => { if (this._hover) { this._hover = null; this._mapDraw(); } });
     cv.addEventListener('click', (ev) => {
+      if (this.kind === 'long') return;
       if (this.kind === 'jet') {
         const r = cv.getBoundingClientRect(), ext = this.world?.map?.extent || 204800;
         const en = [((ev.clientX - r.left) / r.width - 0.5) * ext, (0.5 - (ev.clientY - r.top) / r.height) * ext];
@@ -821,6 +885,7 @@ export class FlightSim {
   }
   _mapDraw() {
     const cv = this.el.map; if (!cv || !this.dialogOpen) return;
+    if (this.kind === 'long') { drawRouteMap(cv, MAP_PX, this.mapDpr, this.lhPlans, this.lroute, this._lhMap); return; }
     const g = cv.getContext('2d'), k = this.mapDpr, S = MAP_PX, ext = this.world?.map?.extent || 204800;
     const X = (e) => (e / ext + 0.5) * S, Y = (n) => (0.5 - n / ext) * S;
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -881,8 +946,20 @@ export class FlightSim {
     if (o.fuel) this.fuel = o.fuel;
     this._lesson = !!o.lesson;           // the lesson's flights: no incidents, default autopilot channels
     if (!this.link.connected) { this.hooks.toast('模拟飞行需要 6-DOF 仿真（现在是离线预览，没有气动模型）', 'warn'); return; }
+    if (!o.lhLeg2) this._lhLeg2 = null;
+    if (this.kind === 'long' && !o.lesson && !o.lhLeg2) {
+      // a long-haul route starts at its origin site: switch there first (the dialog reopens there, route chosen)
+      const p = this._lhPlan();
+      if (!p) { this.hooks.toast('航线还没算好，稍等一下再开始', 'warn'); return; }
+      if (p.from !== this.field) {
+        localStorage.setItem(`pl.fs.kind${p.from !== this.defaultField ? '.' + p.from : ''}`, 'long');
+        this.hooks.toast(`这条航线从${p.from_zh}起飞：先切换过去，再按“开始飞行”`, 'info', 7000);
+        this.hooks.switchField?.(p.from);
+        return;
+      }
+    }
     const env = ENVS.find((e) => e.id === this.env);
-    if (!o.lesson) {
+    if (!o.lesson && !o.lhLeg2) {
       localStorage.setItem(this._key('from'), this.from); localStorage.setItem(this._key('rwy'), this.rwy);
       localStorage.setItem(this._key('kind'), this.kind); localStorage.setItem(this._key('jfrom'), this.jfrom);
     }
@@ -1071,6 +1148,7 @@ export class FlightSim {
   /** per frame: engine row of the flight panel, engines + jet fuel in the systems panel, the engine sound */
   _jet(st, inp, manual) {
     const p = st.pw, jet = !!p;
+    if (p?.lh) this.lh?.frame(st);           // long haul: leg 1 over -> the crossing (ui/longhaul.js)
     if (this._isJet !== jet) { this._isJet = jet; this.root.classList.toggle('jet', jet); }
     this.engAudio.update(st, st.paused, this.cockpit);
     if (!jet) { this._lever = null; return; }
@@ -1098,7 +1176,9 @@ export class FlightSim {
     const tg = p.tel?.target || {}, ph = p.phase, vr = p.tel?.vr ?? 185;
     if (p.rto) return `<span class="hot">已中止起飞</span>${p.rto_why ? `（${this.hooks.zh('take-off rejected: ' + p.rto_why).replace(/^中止起飞：/, '')}）` : ''} — 按 ${k('R')} 重新开始`;
     if (ph === 'RTO') return `<span class="hot">中止起飞</span>：油门收到慢车，按住刹车 ${k('B')}`;
-    const goal = ph === 'ORBIT' ? `在入口点盘旋爬升到 ${tg.alt} m`
+    const lhOut = p.lh?.leg === 1 ? `飞向出境点（还有 ${Math.max(0, (p.tel?.dist_gate ?? 0) / 1000).toFixed(0)} km），出境后跨洋巡航飞往${p.lh.to_zh}` : null;
+    const goal = lhOut && ph === 'ENROUTE' ? `爬升到 ${tg.alt} m、航向 ${String(tg.hdg ?? 0).padStart(3, '0')}°，${lhOut}`
+      : ph === 'ORBIT' ? `在入口点盘旋爬升到 ${tg.alt} m`
       : ph === 'INBOUND' ? `沿跑道延长线进场，保持 ${tg.alt} m、${tg.keas} kt — 到关车点会提示`
         : (a.alt ?? 0) < (tg.alt ?? 0) - 250 ? `爬升到 ${tg.alt} m，保持 ${tg.keas} kt${tg.hdg !== null && tg.hdg !== undefined ? `，航向 ${String(tg.hdg).padStart(3, '0')}°` : ''}`
           : `航向 ${String(tg.hdg ?? 0).padStart(3, '0')}°，高度 ${tg.alt} m，保持 ${tg.keas} kt`;
@@ -1468,6 +1548,11 @@ export class FlightSim {
     const end = st.gnc?.rwy || st.pw?.dest || '';
     const out = [];
     const tel = st.pw && !st.pw.glide ? st.pw.tel : null;
+    if (tel && st.pw.lh?.leg === 1 && st.pw.lh.exit) {
+      // long haul leg 1: the exit point toward the destination is all there is to fly to
+      const x = st.pw.lh.exit;
+      return [{ e: x[0], n: x[1], h: tel.target?.alt ?? st.pos[2], name: `出境点 · 飞往${st.pw.lh.to_zh}`, next: true }];
+    }
     const wp = tel && (tel.wp || (tel.phase === 'ENROUTE' || tel.phase === 'CLIMB' || tel.phase === 'ORBIT' ? tel.gate : null));
     if (wp) {
       const gate = tel.gate && Math.hypot(wp[0] - tel.gate[0], wp[1] - tel.gate[1]) < 50;
@@ -1586,7 +1671,7 @@ export class FlightSim {
 
   /** personal records, per site / kind of flight / departure / difficulty: { best, grade, n } (hand-flown landings) */
   _records() { try { return JSON.parse(localStorage.getItem('pl.fs.records') || '{}') || {}; } catch { return {}; } }
-  _recordKey(difficulty = this.difficulty) { return [this.field || 'ksc', this.kind, this.kind === 'jet' ? this.jfrom : this.from, difficulty].join('|'); }
+  _recordKey(difficulty = this.difficulty) { return [this.field || 'ksc', this.kind, this.kind === 'long' ? this.lroute : this.kind === 'jet' ? this.jfrom : this.from, difficulty].join('|'); }
   /** count this landing; returns the line for the score card ('' for the autopilot's and the lesson's landings) */
   _record(L, total, grade) {
     if (!this._flightKey || L.pilot !== 'MANUAL') return '';
@@ -1636,9 +1721,14 @@ export class FlightSim {
       notes.push(L.crash ? `遭遇的意外：${list}` : `<span class="ok">化解了 ${L.incidents.length} 次意外：${list}</span>`);
     }
     const pw = L.powered;
+    if (pw && pw.lh) {
+      const lh = pw.lh, l1 = lh.leg1 || {};
+      notes.push(`长线航程 ${fmtKm(lh.dist)} km：${l1.roll ? `${l1.dep_end} 号跑道起飞滑跑 ${l1.roll} m、${l1.lof_keas} KEAS 离地，` : ''}爬升出境用了 ${fmtH(l1.t || 0)}；`
+        + `跨洋巡航 ${fmtKm(lh.cruise_dist)} km、${fmtH(lh.cruise_time)}，空中加油 ${lh.refuels} 次（共加 ${Math.round(lh.took / 1000)} t）`);
+    }
     if (pw) {
       if (pw.roll) notes.push(`起飞：${pw.local ? '本场' : pw.dep} ${pw.dep_end} 号跑道，滑跑 ${pw.roll} m，${pw.lof_keas} KEAS 离地`);
-      notes.push(`耗油 ${(pw.fuel_used / 1000).toFixed(1)} t，剩 ${(pw.fuel_left / 1000).toFixed(1)} t`);
+      notes.push(`${pw.lh ? '进场段' : ''}耗油 ${(pw.fuel_used / 1000).toFixed(1)} t，剩 ${(pw.fuel_left / 1000).toFixed(1)} t`);
       if (pw.cut) {
         const why = { 'cut point': '关车点', 'cut point passed (energy high)': '已过关车点（能量偏高）', 'engines out': '发动机全部停车', 'fuel exhausted': '燃油耗尽' }[pw.cut.why] || pw.cut.why;
         notes.push(pw.cut.band !== null && pw.cut.band !== undefined
