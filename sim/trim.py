@@ -129,15 +129,19 @@ def trim_scheduled(am, M, alpha, sb=0.0, gear=0.0, cond=None):
 
 
 # ----------------------------------------------------------------------------- tables
+def _read_text_normalized(path):
+    """File bytes with CRLF/CR turned into LF, so CRLF and LF checkouts hash the same."""
+    with open(path, "rb") as f:
+        return f.read().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 def _signature(am: AeroModel):
     h = hashlib.sha1()
-    with open(GEOM_PATH, "rb") as f:
-        h.update(f.read())
+    h.update(_read_text_normalized(GEOM_PATH))
     h.update(json.dumps(am.P.__dict__, sort_keys=True, default=str).encode())
     h.update(json.dumps([ALPHA_GRID.tolist(), MACH_GRID.tolist(), SB_GRID.tolist(), GEAR_GRID.tolist()]).encode())
     for mod in ("aero.py", "trim.py", "geometry.py"):
-        with open(os.path.join(ROOT, "sim", mod), "rb") as f:
-            h.update(f.read())
+        h.update(_read_text_normalized(os.path.join(ROOT, "sim", mod)))
     return h.hexdigest()[:16]
 
 
@@ -179,9 +183,11 @@ def load_or_build_trim_tables(am: AeroModel, verbose=True, force=False):
     sig = _signature(am)
     if not force and os.path.exists(TABLE_PATH):
         try:
-            d = np.load(TABLE_PATH, allow_pickle=False)
-            if str(d["signature"]) == sig:
-                return {k: d[k] for k in d.files if k != "signature"}
+            # close the archive before a rebuild: on Windows os.replace below fails while
+            # the old file is still open, and the stale cache would then never be updated
+            with np.load(TABLE_PATH, allow_pickle=False) as d:
+                if str(d["signature"]) == sig:
+                    return {k: d[k] for k in d.files if k != "signature"}
         except Exception:
             pass
     if verbose:
