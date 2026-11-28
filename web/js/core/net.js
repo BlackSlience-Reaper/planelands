@@ -1,5 +1,10 @@
 // WebSocket link to the Python simulator + state buffering / interpolation.
 // Falls back to a local kinematic preview when the backend is not reachable.
+//
+// Flight recorder: the state messages of the running flight are kept (20 per second of flight time, as the JSON
+// text they arrived in) together with a light track of it.  startReplay() makes sample() return the recorded
+// flight at the replay clock instead of the live one - everything drawn from the sampled state (vehicle, cameras,
+// instruments, sound, trail) then shows the replay without knowing about it.
 import { eulerToQuat, qmul } from './frames.js';
 
 function slerp(a, b, t) {
@@ -21,6 +26,8 @@ const lerpObj = (a, b, t) => {
   return o;
 };
 
+const REC_HZ = 20, REC_MAX = 14400, REC_TAIL = 12;     // 12 minutes at most: about 3.3 kB a state
+
 export class SimLink {
   constructor({ port = 8765, local = null, onLoading, onHello, onEvent, onAero, onStatus, onPlan, onMpc, onState, onEpisode } = {}) {
     this.port = port;
@@ -37,6 +44,12 @@ export class SimLink {
     this.renderT = null;
     this.lastRecv = 0;
     this.latest = null;
+    this.rec = [];                   // flight recorder: { t, raw } of this episode, oldest first
+    this.track = [];                 // ... and its track: [t, E, N, h, KEAS, vertical speed, main-gear height]
+    this._rc = [];                   // parsed states the replay is between
+    this._recEnd = null;             // flight time the recording stops at (a little after the landing is final)
+    this.replay = null;              // { t, playing, speed } while a replay is shown
+    this.onReplay = null;            // (replay | null): a replay started / ended (also ended by a new episode)
     this.ws = null;
     this._retry = 0;
     this._connect();
@@ -68,7 +81,7 @@ export class SimLink {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
       switch (m.type) {
         case 'hello': this.onHello?.(m); break;
-        case 'state': this._push(m); break;
+        case 'state': this._push(m, ev.data); break;
         case 'aero': this.onAero?.(m); break;
         case 'event': this.onEvent?.(m); break;
         case 'plan': this.onPlan?.(m); break;
@@ -97,10 +110,63 @@ export class SimLink {
   _newEpisode() {
     this.episode++;
     this.buf = []; this.renderT = null;
+    this.rec = []; this.track = []; this._recEnd = null; this._rc = [];
+    if (this.replay) { this.replay = null; this.onReplay?.(null); }
     this.onEpisode?.(this.episode);
   }
 
-  _push(s) {
+  /** flight recorder: REC_HZ states per second of flight time (a paused simulator repeats its state: dropped),
+   *  the last REC_MAX of them, until REC_TAIL seconds after the landing report is final */
+  _record(s, raw) {
+    const n = this.rec.length;
+    if (n && s.t < this.rec[n - 1].t + 1 / REC_HZ - 1e-3) return;
+    if (this._recEnd !== null && s.t > this._recEnd) return;
+    if (this._recEnd === null && s.landing && s.landing.final) this._recEnd = s.t + REC_TAIL;
+    this.rec.push({ t: s.t, raw });
+    const a = s.air || {};
+    this.track.push([s.t, s.pos[0], s.pos[1], s.pos[2], a.keas ?? 0, a.vs ?? s.vel[2], a.agl_gear ?? a.agl ?? 0]);
+    if (n >= REC_MAX) { this.rec.splice(0, REC_MAX / 10); this.track.splice(0, REC_MAX / 10); }
+  }
+  /** recorded flight time span [t0, t1], or null while there is nothing to replay */
+  get recSpan() { const r = this.rec; return r.length > 1 ? [r[0].t, r[r.length - 1].t] : null; }
+  /** show the recorded flight from flight time t on (sample() then returns it); false if nothing is recorded */
+  startReplay(t) {
+    const span = this.recSpan;
+    if (!span) return false;
+    this.replay = { t: Math.min(span[1], Math.max(span[0], t)), playing: true, speed: 1 };
+    this.onReplay?.(this.replay);
+    return true;
+  }
+  stopReplay() {
+    if (!this.replay) return;
+    this.replay = null; this.renderT = null;
+    this.onReplay?.(null);
+  }
+  /** a recorded state, parsed (the two the replay is between are kept) */
+  _recState(e) {
+    let c = this._rc.find((x) => x.e === e);
+    if (!c) {
+      c = { e, s: JSON.parse(e.raw) };
+      c.s._ep = this.episode;
+      this._rc.push(c);
+      if (this._rc.length > 3) this._rc.shift();
+    }
+    return c.s;
+  }
+  _replaySample(dtReal) {
+    const r = this.replay, rec = this.rec, t0 = rec[0].t, t1 = rec[rec.length - 1].t;
+    if (r.playing) { r.t += dtReal * r.speed; if (r.t >= t1) r.playing = false; }
+    r.t = Math.min(t1, Math.max(t0, r.t));
+    let lo = 0, hi = rec.length - 1;           // the last recorded state at or before the replay clock
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (rec[m].t <= r.t) lo = m; else hi = m - 1; }
+    const e1 = rec[Math.min(lo + 1, rec.length - 1)];
+    const s = this._interp(this._recState(rec[lo]), this._recState(e1), r.t);
+    // the replay's own clock in place of the simulator's: cloud drift, particles and sound follow it
+    s.paused = !r.playing; s.time_scale = r.speed; s._replay = e1.t;
+    return s;
+  }
+
+  _push(s, raw = null) {
     const last = this.buf[this.buf.length - 1];
     if (last) {
       // reset / new episode: the clock went backwards, the server says so, or the vehicle teleported
@@ -110,6 +176,7 @@ export class SimLink {
       if (dt < -1e-6 || (s.episode !== undefined && s.episode !== last.episode) || jump > vmax * Math.max(dt, 0.05) * 3 + 300) this._newEpisode();
     }
     s._ep = this.episode;
+    if (raw) this._record(s, raw);
     this.onState?.(s);
     this.buf.push(s);
     if (this.buf.length > 90) this.buf.shift();
@@ -120,6 +187,7 @@ export class SimLink {
   /** advance the render clock and return an interpolated state */
   sample(dtReal) {
     if (this.offline) this._offlineStep(dtReal);
+    if (this.replay) return this._replaySample(dtReal);
     const b = this.buf;
     if (!b.length) return null;
     const last = b[b.length - 1];
@@ -134,7 +202,10 @@ export class SimLink {
     const t = this.renderT;
     let i = b.length - 1;
     while (i > 0 && b[i - 1].t > t) i--;
-    const s1 = b[Math.max(i, 0)], s0 = b[Math.max(i - 1, 0)];
+    return this._interp(b[Math.max(i - 1, 0)], b[Math.max(i, 0)], t);
+  }
+  /** the state at time t between two simulator states s0, s1 */
+  _interp(s0, s1, t) {
     if (s0 === s1 || s1.t <= s0.t) return { ...s1 };
     const u = Math.min(1, Math.max(0, (t - s0.t) / (s1.t - s0.t)));
     const h = s1.t - s0.t;
@@ -204,7 +275,7 @@ export class SimLink {
       type: 'state', t: o.t, paused: o.paused, time_scale: o.ts, mode: 'PREVIEW', status: 'FLIGHT', guidance: 'local-preview',
       pos: [o.e, o.n, o.u], vel: [ve, vn, vu], quat: q, omega: [0, 0, 0],
       air: { alpha, beta: 0, mach: o.V / a, tas: o.V, eas: o.V * Math.sqrt(rho / 1.225), keas: o.V * Math.sqrt(rho / 1.225) * 1.9438,
-        qbar: 0.5 * rho * o.V * o.V, rho, nz: 1 / Math.cos(o.bank * Math.PI / 180), gamma: o.gam, track: ((o.hdg % 360) + 360) % 360,
+        qbar: 0.5 * rho * o.V * o.V, rho, nz: 1 / Math.cos(o.bank * Math.PI / 180), gamma: o.gam, gamma_air: o.gam, track: ((o.hdg % 360) + 360) % 360,
         bank: o.bank, phi: o.bank, theta: o.gam + alpha, psi: ((o.hdg % 360) + 360) % 360, alt: o.u, agl: o.u, vs: vu, ld: 4.5, wind: [0, 0, 0] },
       surf: { elevon_li: 2 + o.bank * 0.05, elevon_lo: 2 + o.bank * 0.05, elevon_ri: 2 - o.bank * 0.05, elevon_ro: 2 - o.bank * 0.05, bodyflap: 5, rudder: 0, speedbrake: 25 },
       cmd: { alpha, bank: o.bank, speedbrake: 25 }, gear: { pos: 0, wow: [false, false, false], compress: [0, 0, 0] }, chute: 0, brakes: 0,

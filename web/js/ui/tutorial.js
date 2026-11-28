@@ -9,7 +9,8 @@
 // be skipped with Enter, so the lesson never stands between the pilot and the flight.
 //
 // The tutorial only reads the telemetry (st) and the key state (inp); the one thing it sends is sim pause /
-// resume, and it always resumes what it paused.
+// resume, and it always resumes what it paused.  A step can ask for a panel to be on screen while it is explained
+// (show: a class on <body>); the lesson takes it away again unless the pilot had it open already.
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
 const SB_MAX = 98.6;                 // speedbrake full open (deg), as in flightsim.js
@@ -75,6 +76,7 @@ const SPOT = {
   read: { sel: '.fs-read' },
   cue: { sel: '#fs-cue' },
   chips: { sel: '.fs-chips' },
+  sys: { sel: '#fs-sys' },
 };
 
 // ------------------------------------------------------------------------------------------ the lesson
@@ -267,14 +269,23 @@ const STEPS = [
     live: (st) => `地速 <b>${num(gsKt(st))}</b> kt · ${centreLine(st)}`,
     done: () => false, wait: '停稳后会自动继续' },   // ends when the wheels stop
 
-  { id: 'end', kind: 'end', title: '教程完成',
+  // the one panel the lesson's flight never needed: explained once the vehicle stands still
+  { id: 'systems', kind: 'brief', title: '系统面板：三种互不相通的“油”', spot: SPOT.sys, show: 'fs-sys',
     at: (st) => st.status === 'STOPPED',
+    body: () => `<p>左下角这块面板平时收着，飞行中按 ${k('T')} 打开。飞机上有三种“油”，谁也替不了谁：</p>
+      <p><b>液压动力（APU）</b>：三台小涡轮各烧各的油，推动舵面、刹车和前轮转向。哪台的油烧完，那一套液压就停——剩两套舵面变慢，三套全停舵面就不动了。${k('8')} ${k('9')} ${k('0')} 关停或启动一台，用来省油。</p>
+      <p><b>配重（剩余推进剂）</b>：前舱和左右后舱里剩下的姿控推进剂。它不能当燃料烧，只影响重量和重心（左边的小图：圆点在方框里就没问题）。偏了用 ${k('J')} / ${k('K')} 排掉，或用 ${k(',')} / ${k('.')} 在左右之间调平。</p>
+      <p><b>发动机燃油</b>：只有“喷气转场”才有，是四台喷气发动机烧的油，烧完就只能滑翔。</p>
+      <p>这次是标准配载，三样都不用管。在航线对话框的“燃油与配载”里选别的起始状态，才轮到它们出场。</p>`,
+    keys: [['T', '系统面板'], ['Enter', '下一步']] },
+
+  { id: 'end', kind: 'end', title: '教程完成',
     body: (st) => {
       const sc = st.landing?.score;
       const grade = sc ? `<div class="tut-grade g${sc.grade}"><b>${sc.grade}</b><span><strong>${GRADE_TEXT[sc.grade] || ''}</strong>${num(sc.total)} / 100 分</span></div>`
         : '<p class="tut-dim">成绩计算中…</p>';
       return `${grade}<p>你从 3000 m 一路手动飞到了停稳。弹出的成绩单里有每一项的得分。</p>
-        <p>接下来可以：点面板上的<b>换航线</b>——出发地选"短五边"专练拉平接地；选奥兰多、代托纳海滩这些真实地点，要先飞到航向对准锥、绕锥对正跑道；"随机高空"全程自己管理能量；换个<b>环境</b>（强侧风、低云、夜航、雷暴）；飞行中按 ${k('2')} 切到驾驶舱视角，${k('1')} 回到机外。</p>`;
+        <p>接下来可以：点成绩单上的<b>换航线</b>（飞行中按 ${k('Esc')}，菜单里也有）——出发地选"短五边"专练拉平接地；选奥兰多、代托纳海滩这些真实地点，要先飞到航向对准锥、绕锥对正跑道；"随机高空"全程自己管理能量；换个<b>环境</b>（强侧风、低云、夜航、雷暴）；飞行中按 ${k('2')} 切到驾驶舱视角，${k('1')} 回到机外。</p>`;
     },
     keys: [['R', '再飞一次'], ['Enter', '结束教程']] },
 ];
@@ -340,7 +351,13 @@ export class Tutorial {
     if (this._held || this._st?.paused) this.link.send({ type: 'sim', action: 'resume' });
     this._held = false; this._wait = null; this._crash = false;
     this.el.spot.className = 'tut-spot';
+    this._show(null);
     this.reason = reason;
+  }
+  /** the panel a step explains (a class on <body>, or none): put up for that step only */
+  _show(cls) {
+    if (this._shown && this._shown !== cls) { document.body.classList.remove(this._shown); this._shown = null; }
+    if (cls && !document.body.classList.contains(cls)) { document.body.classList.add(cls); this._shown = cls; }
   }
 
   /** Enter: next briefing, skip a practice step, retry after a crash, close the final card */
@@ -386,6 +403,7 @@ export class Tutorial {
     j = clamp(j, 0, STEPS.length - 1);
     while (j < STEPS.length - 1 && st && !this._wait && STEPS[j].skip?.(st)) j++;
     this.i = j; this.s = { t: 0 }; this._okAt = 0;
+    this._show(STEPS[j].show);
     if (this._wait) this._wait.target = j;      // Enter before the new flight arrives still counts
     else this._maxI = Math.max(this._maxI, j);
     // a briefing holds the flight; anything else lets it run. Consecutive briefings keep the one pause.

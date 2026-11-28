@@ -30,6 +30,7 @@ import { Meds } from './ui/meds.js';
 import { Cockpit } from './world/cockpit.js';
 import { FlightSim } from './ui/flightsim.js';
 import { Tutorial } from './ui/tutorial.js';
+import { Replay } from './ui/replay.js';
 import { fetchRealWeather } from './world/real_weather.js';
 import { GamepadInput } from './ui/gamepad.js';
 import { CabinAudio } from './world/cabin_audio.js';
@@ -153,6 +154,7 @@ async function main() {
   // section, free vortex wake (airflow.js)
   const airflow = new AirflowViz({ shuttle, geom: geometry });
   const scrapeQ = [];                // structural contacts from the simulator, emitted at their render time
+  let replayScrapeT = -1;            // ... and, in a replay, the recorded state whose contacts went in last
   const weather = new Weather({ U, weatherData: A.weatherData, scene });
   // airflow sound of the gliding orbiter, computed from the flight state (aeroacoustics.js)
   const aero = new AeroAudio(geometry);
@@ -228,7 +230,7 @@ async function main() {
     post.cu.uAPSteps.value = q.ap;
   }
 
-  const hud = new Hud({ canvas: $('#hud'), panel: $('#flight'), surfCanvas: $('#surf'), mapCanvas: $('#map'), vsitCanvas: $('#vsit'), geometry, world: A.world, terrain });
+  const hud = new Hud({ canvas: $('#hud'), panel: $('#flight'), surfCanvas: $('#surf'), mapCanvas: $('#map'), vsitCanvas: $('#vsit'), geometry, world: A.world, terrain, imagery: A.imagery });
   const rig = new CameraRig(camera, canvas, terrain, airport);
   // MEDS glass-cockpit windows (A/E PFD, HSIT nav display, SPI, DPS pages): F / N or the dock buttons
   const meds = new Meds({ dock: $('#camerabar') });
@@ -555,7 +557,13 @@ async function main() {
       // real time, and the HUD symbology (flight-path marker, guidance diamond) also outside the flight deck
       prepare: () => { const el = $('#ts'); if (+el.value !== 1) { el.value = 1; el.dispatchEvent(new Event('input')); } },
       setHud: (on) => { const was = settings.showHud; settings.showHud = on; $('#show-hud').checked = on; return was; },
-      tutorial: () => tutorial.begin(), onExit: () => tutorial.end('exit'),
+      tutorial: () => tutorial.begin(), onExit: () => { replay.close(); tutorial.end('exit'); },
+      // score card: replay from 20 s before the touchdown (a flight that never touched down: its last 30 s);
+      // the guidance's plan for the debrief chart
+      replay: (L) => replay.open({ mark: L?.td?.t ?? null, lead: L?.td ? 20 : 30 }),
+      mapBig: () => setMapBig(),
+      sat: () => hud.sat,              // the satellite map pictures (ui/satmap.js), for the route dialog's map
+      plan: () => lastPlan,
       // the weather at the real site right now (Open-Meteo); always resolves - a failed request only says so
       liveWeather: () => fetchRealWeather(A.world).then(({ set, text }) => { applyEnv(set); toast(text, 'info', 9000); })
         .catch((e) => { toast(`${e.message}，沿用当前天气`, 'warn', 7000); }),
@@ -564,6 +572,12 @@ async function main() {
   // route previews of the start dialog share the spawn_check answers with the spawn panel (told apart by id)
   { const panelCheck = link.onSpawnCheck; link.onSpawnCheck = (m) => { if (!flightsim.onCheck(m)) panelCheck?.(m); }; }
   // the lesson always flies the same thing: the straight-in approach on a calm clear day with nothing to manage
+  // replay of the recorded flight (ui/replay.js; the link keeps the recording): back to the score card when left
+  const replay = new Replay({ link, hooks: { toast, onEnd: () => flightsim.replayEnded(), cam: () => rig.mode, setCam: (m) => setCam(m) } });
+  // the map enlarged to the middle of the screen: click it (N in the game mode); click again or Esc puts it back.
+  // The wheel over it zooms (ui/hud.js)
+  const setMapBig = (on = !document.body.classList.contains('map-big')) => { if (!MOBILE_MQ.matches || !on) document.body.classList.toggle('map-big', on); };
+  $('#map').addEventListener('click', () => setMapBig());
   const tutorial = new Tutorial({
     root: $('#tutorial'), link,
     startFlight: () => flightsim.start({ scenario: 'approach', env: 'clear', fuel: 'nominal', lesson: true }),
@@ -576,7 +590,8 @@ async function main() {
   // gamepads / flight sticks (ui/gamepad.js): their axes are read with the keys in the control sender below, their
   // buttons arrive as the keyboard's own key presses (so the game mode and the lesson treat them like the keys)
   const pad = new GamepadInput({
-    key: (code) => { dispatchEvent(new KeyboardEvent('keydown', { code })); dispatchEvent(new KeyboardEvent('keyup', { code })); },
+    // (the pause button is the Esc menu while the game mode is flown)
+    key: (code) => { if (code === 'KeyP' && flightsim.active) code = 'Escape'; dispatchEvent(new KeyboardEvent('keydown', { code })); dispatchEvent(new KeyboardEvent('keyup', { code })); },
     // next of the camera buttons on screen (in the game mode: outside / flight deck)
     view: () => {
       const vis = [...cams.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
@@ -587,7 +602,9 @@ async function main() {
   $('#btn-pad').addEventListener('click', () => pad.open());
   addEventListener('keydown', (e) => {
     if (e.target.closest && e.target.closest('input,select,textarea')) return;
+    if (e.code === 'Escape' && document.body.classList.contains('map-big')) { setMapBig(false); return; }
     if (tutorial.onKey(e)) return;                 // Enter / Esc belong to the lesson while it runs
+    if (replay.onKey(e)) return;                   // a replay: space / arrows / Esc, the flight keys do nothing
     if (flightsim.onKey(e)) return;
     keys.add(e.code);
     const n = parseInt(e.key, 10);
@@ -644,6 +661,20 @@ async function main() {
   }
   const tcGear = $('#tc-gear'), tcChute = $('#tc-chute'), tcSb = $('#tc-sb');
   const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+  // keyboard stick.  A key is all or nothing, and the control law is a rate command (full stick = 5 deg/s of angle
+  // of attack, 15 deg/s of bank): with full deflection from the first tick a tap is already a big step, which is
+  // too coarse for the flare.  So a held key starts at KEY_TAP of the travel and grows to full over KEY_RISE
+  // seconds - a tap nudges, holding still gives everything; releasing centres at once.  Shift held = fine control
+  // (KEY_FINE of the travel at most).  Sticks and the touch stick are analog already and are not shaped here.
+  const KEY_TAP = 0.35, KEY_RISE = 0.45, KEY_FINE = 0.3;
+  const kstick = { pitch: 0, roll: 0, yaw: 0 };
+  function keyAxis(id, dir, dt) {
+    if (!dir) { kstick[id] = 0; return 0; }
+    const lim = keys.has('ShiftLeft') || keys.has('ShiftRight') ? KEY_FINE : 1;
+    const cur = kstick[id] * dir > 0 ? Math.abs(kstick[id]) : 0;        // reversing starts over
+    kstick[id] = dir * Math.min(lim, Math.max(KEY_TAP * lim, cur + (1 - KEY_TAP) * dt / KEY_RISE));
+    return kstick[id];
+  }
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
   // the pad's throttle lever / rocker is the Shuttle's SBTC: the throttle while the jet-ferry engines run (sent like
   // the game mode's = / - keys), the speedbrake otherwise (like Z / X); the throttle buttons always mean the throttle
@@ -665,7 +696,7 @@ async function main() {
   setInterval(() => {
     const P = pad.poll();
     inp.sb = ctl.sb;
-    if (simMode !== 'MANUAL' || rig.mode === 'free') { inp.pitch = inp.roll = inp.yaw = 0; return; }
+    if (simMode !== 'MANUAL' || rig.mode === 'free' || link.replay) { inp.pitch = inp.roll = inp.yaw = 0; kstick.pitch = kstick.roll = kstick.yaw = 0; return; }
     const k = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0);
     // speedbrake channel on the autopilot: the lever follows the surface, so taking it back does not jump
     const lt = link.latest;
@@ -680,9 +711,9 @@ async function main() {
     tcGear.classList.toggle('on', ctl.gear); tcChute.classList.toggle('on', ctl.chute);
     tcSb.style.width = `${Math.round(ctl.sb * 100)}%`;
     // stick forward (axis -1) = nose down, as W; the pad adds to the keys
-    inp.pitch = clamp1(k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + touch.pitch + P.pitch);
-    inp.roll = clamp1(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + touch.roll + P.roll);
-    inp.yaw = clamp1(k('KeyE', 'KeyE') - k('KeyQ', 'KeyQ') + (touch.yawR ? 1 : 0) - (touch.yawL ? 1 : 0) + P.yaw);
+    inp.pitch = clamp1(keyAxis('pitch', k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'), 0.033) + touch.pitch + P.pitch);
+    inp.roll = clamp1(keyAxis('roll', k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0.033) + touch.roll + P.roll);
+    inp.yaw = clamp1(keyAxis('yaw', k('KeyE', 'KeyE') - k('KeyQ', 'KeyQ'), 0.033) + (touch.yawR ? 1 : 0) - (touch.yawL ? 1 : 0) + P.yaw);
     inp.sb = ctl.sb;
     // ep: the flight these levers belong to (the simulator drops them once it has started another one)
     link.send({ type: 'control', ep: link.latest?.episode, pitch: inp.pitch, roll: inp.roll, yaw: inp.yaw,
@@ -842,7 +873,8 @@ async function main() {
       $('#btn-pause').textContent = st.paused ? '▶ 继续' : '❚❚ 暂停';
       dockPause.classList.toggle('paused', !!st.paused);
       // the simulator changed the control mode itself (a flight started in MANUAL, another client)
-      if ((st.mode === 'AUTO' || st.mode === 'MANUAL') && st.mode !== simMode && now > modeHold) setMode(st.mode, false);
+      // (a replay shows the mode the flight was in then: the controls stay as they are now)
+      if ((st.mode === 'AUTO' || st.mode === 'MANUAL') && st.mode !== simMode && now > modeHold && !st._replay) setMode(st.mode, false);
     }
 
     // ---------------- camera
@@ -932,6 +964,11 @@ async function main() {
       wake.fitGround(groundY, pos3.x, pos3.z);
       // structural scrapes reported by the simulator, released when the render clock reaches them:
       // sparks from the metal, dust from the tiles / concrete
+      // a replay: the contacts of the recorded states again (each once as the replay clock passes it)
+      if (st._replay && st.scrape && st.scrape.length && st._replay !== replayScrapeT) {
+        replayScrapeT = st._replay;
+        scrapeQ.push({ t: st.t, ep: st._ep, list: st.scrape });
+      }
       while (scrapeQ.length && (scrapeQ[0].ep !== st._ep || scrapeQ[0].t <= st.t + 1e-6)) {
         const rec = scrapeQ.shift();
         if (rec.ep !== st._ep || rec.t < st.t - 0.5 || sdt <= 0) continue;
@@ -1065,11 +1102,12 @@ async function main() {
     // ---------------- HUD / panels
     gncViz.update(renderer.domElement.width, renderer.domElement.height);
     let guideDir = null;
-    if (st && (inCockpit || settings.showHud)) {
+    const hudOn = inCockpit || (settings.showHud && !(st && st._replay));
+    if (st && hudOn) {
       const ra = gncViz.refAhead(st.pos, 8);
       if (ra) guideDir = enuToThree(ra.point[0], ra.point[1], ra.point[2]).sub(camera.position).normalize();
     }
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3 } : null, inCockpit || settings.showHud, inCockpit,
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3 } : null, hudOn, inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1090,6 +1128,7 @@ async function main() {
     });
     flightsim.update(st, inp, rig.mode === 'cockpit');
     tutorial.update(st, inp);
+    replay.update();
   }
   loop();
   window.__planelands = {

@@ -1,6 +1,7 @@
 // Head-up display (conformal, orbiter style), flight data panel, control-surface
 // diagram and the navigation map.
 import * as THREE from 'three';
+import { satelliteMap } from './satmap.js';
 import { enuToThree } from '../core/frames.js';
 
 const D2R = Math.PI / 180;
@@ -8,7 +9,7 @@ const _v = new THREE.Vector3(), _p = new THREE.Vector3();
 const fmt = (v, d = 0) => (v === undefined || v === null || !isFinite(v) ? '—' : v.toFixed(d));
 
 export class Hud {
-  constructor({ canvas, panel, surfCanvas, mapCanvas, vsitCanvas, geometry, world, terrain }) {
+  constructor({ canvas, panel, surfCanvas, mapCanvas, vsitCanvas, geometry, world, terrain, imagery = null }) {
     this.vs = vsitCanvas; this.vctx = vsitCanvas ? vsitCanvas.getContext('2d') : null;
     this.profHist = [];
     this.cv = canvas; this.ctx = canvas.getContext('2d');
@@ -19,6 +20,19 @@ export class Hud {
     this.trail = [];
     this._lastPanel = 0;
     this.mapRange = 90000;
+    // the real ground on the map where the site has satellite imagery (nested levels, drawn coarse to fine over
+    // the land-cover picture, which stays under the sea and wherever the imagery has no data)
+    this.sat = satelliteMap(imagery, {
+      // water as the land-cover picture below draws it: the water mask, or below sea level (the open sea)
+      isWater: (e, n) => terrain.landcoverAt(e, n)[3] > 0.05 || terrain.heightAt(e, n) < 0,
+      // the map under the imagery takes the sea colour the imagery has, so its edge off the coast does not show
+      onSea: (rgb) => { this._buildMapImage(rgb); },
+    });
+    // wheel over the map: zoom (half-width shown, 6..180 km)
+    mapCanvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.mapRange = Math.max(6000, Math.min(180000, this.mapRange * Math.exp(e.deltaY * 0.0015)));
+    }, { passive: false });
     this._buildMapImage();
     this.fields = {};
     panel.querySelectorAll('[data-f]').forEach((el) => { this.fields[el.dataset.f] = el; });
@@ -35,7 +49,8 @@ export class Hud {
     this.dpr = dpr;
   }
 
-  _buildMapImage() {
+  /** the land-cover picture of the whole map; sea: its water colour (the satellite imagery's, once that is known) */
+  _buildMapImage(sea = [22, 52, 78]) {
     const T = this.terrain; if (!T) return;
     const N = 512, img = document.createElement('canvas');
     img.width = N; img.height = N;
@@ -47,7 +62,7 @@ export class Hud {
       const h = T.heightAt(e, n), hx = T.heightAt(e + 300, n), hy = T.heightAt(e, n + 300);
       const lc = T.landcoverAt(e, n);
       let r, g, b;
-      if (lc[3] > 0.05 || h < 0) { r = 22; g = 52; b = 78; }
+      if (lc[3] > 0.05 || h < 0) { [r, g, b] = sea; }
       else {
         const t = Math.min(1, h / 2600);
         r = 70 + 90 * t; g = 92 + 60 * t; b = 58 + 70 * t;
@@ -511,12 +526,23 @@ export class Hud {
 
   // ------------------------------------------------------------------ navigation map
   drawMap(pos, track, rwy, plan = null) {
-    const c = this.mctx, W = this.map.width, H = this.map.height;
+    // the canvas follows its CSS size (small in the game mode, enlarged to the middle of the screen as the big
+    // map) at the screen's pixel density.  Drawn in logical units: 300 across for the small sizes, so they keep
+    // their look, and at most 1.25 CSS px each when enlarged - the big map shows more, not just bigger
+    const cw = this.map.clientWidth, ch = this.map.clientHeight;
+    if (!cw || !ch) return;
+    const dpr = Math.min(devicePixelRatio || 1, 2), z = Math.min(1.25, cw / 300);
+    const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
+    if (this.map.width !== bw || this.map.height !== bh) { this.map.width = bw; this.map.height = bh; }
+    const c = this.mctx, W = cw / z, H = ch / z;
+    c.setTransform(z * dpr, 0, 0, z * dpr, 0, 0);
     c.clearRect(0, 0, W, H);
     if (!this.mapImg || !pos) return;
     const T = this.terrain;
     const R = this.mapRange;
-    const cx = pos[0] * 0.5, cy = pos[1] * 0.5;
+    // centred half way between the vehicle and the runway; zoomed in, on the vehicle
+    const f = 0.5 + 0.5 * Math.max(0, Math.min(1, (60000 - R) / 45000));
+    const cx = pos[0] * f, cy = pos[1] * f;
     const s = W / (2 * R);
     const toPx = (e, n) => [W / 2 + (e - cx) * s, H / 2 - (n - cy) * s];
     // terrain image
@@ -524,6 +550,13 @@ export class Hud {
     c.globalAlpha = 0.95;
     c.drawImage(this.mapImg, x0, y0, T.extent * s, T.extent * s);
     c.globalAlpha = 1;
+    if (this.sat) {
+      c.imageSmoothingQuality = 'high';
+      for (const lv of this.sat.levels) {
+        const [lx, ly] = toPx(lv.e - lv.half, lv.n + lv.half);
+        c.drawImage(lv.canvas, lx, ly, 2 * lv.half * s, 2 * lv.half * s);
+      }
+    }
     // runway
     const L = rwy.length, h = rwy.heading_deg * D2R;
     const a = toPx(-Math.sin(h) * L / 2, -Math.cos(h) * L / 2), b = toPx(Math.sin(h) * L / 2, Math.cos(h) * L / 2);
@@ -568,9 +601,11 @@ export class Hud {
     c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
     c.restore();
     // scale bar
-    c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(8, H - 22, 92, 16);
-    c.strokeStyle = '#fff'; c.beginPath(); c.moveTo(12, H - 10); c.lineTo(12 + 20000 * s, H - 10); c.stroke();
-    c.fillStyle = '#fff'; c.font = '10px "JetBrains Mono", Consolas, monospace'; c.fillText('20 km', 16 + 20000 * s, H - 9);
+    const bar = [50000, 20000, 10000, 5000, 2000, 1000].find((b) => b * s <= 90) || 1000;
+    c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(8, H - 22, bar * s + 50, 16);
+    c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(12, H - 10); c.lineTo(12 + bar * s, H - 10); c.stroke();
+    c.fillStyle = '#fff'; c.font = '10px "JetBrains Mono", Consolas, monospace'; c.textAlign = 'left'; c.fillText(`${bar / 1000} km`, 16 + bar * s, H - 9);
     c.fillText('N', W - 14, 14);
+    if (cw > 500) { c.textAlign = 'right'; c.fillStyle = 'rgba(255,255,255,0.75)'; c.fillText('滚轮缩放 · 点击或 Esc 收起', W - 10, H - 9); c.textAlign = 'left'; }
   }
 }

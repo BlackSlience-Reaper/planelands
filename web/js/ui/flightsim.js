@@ -10,6 +10,7 @@
 // The control law is the simulator's fly-by-wire CSS (stick -> angle-of-attack / bank command); in MANUAL
 // the guidance keeps running and its command arrives as st.fd (flight director).
 import { airportRunway } from '../world/airport.js';
+import { drawDebrief } from './debrief.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
@@ -108,7 +109,9 @@ const ELEVON = ['左内侧', '左外侧', '右内侧', '右外侧'];
 const KEYS = [
   ['W / S 或 ↑ / ↓', '推杆（低头）/ 带杆（抬头）'], ['A / D 或 ← / →', '向左 / 向右压杆（滚转）'], ['Q / E', '左 / 右方向舵，地面为前轮转向'],
   ['Z / X', '收 / 开减速板'], ['G', '起落架（只能放一次，别放早）'], ['C', '减速伞（主轮接地后）'], ['B', '刹车（按住）'],
-  ['M', '手动 ⇄ 自动驾驶'], ['R', '重飞本场景'], ['1 / 2', '视角：机外追随 / 驾驶舱'], ['P', '暂停'],
+  ['按住 Shift', '精细操纵：杆量减到三成（按键本身也是点按轻、按住重）'],
+  ['M', '手动 ⇄ 自动驾驶'], ['R', '重飞本场景'], ['1 / 2', '视角：机外追随 / 驾驶舱'], ['Esc', '暂停，菜单里有重飞、换航线、退出'],
+  ['N', '放大 / 收起地图（滚轮缩放，也可以直接点地图）'],
   ['Tab', '显示 / 隐藏完整数据面板'], ['F1', '显示 / 隐藏本说明'],
   ['U / I', '俯仰 / 滚转通道交给自动驾驶 ⇄ 自己飞'], ['O', '减速板：自动 ⇄ 手动'],
   ['L', '体襟翼：自动配平 ⇄ 手动'], ['[ / ]', '体襟翼上收 / 下放（按住，手动时）'],
@@ -121,6 +124,8 @@ const JET_KEYS = [
   ['V V', '关车（两秒内按两次；滑跑中 = 中止起飞）'], ['S（地面）', '抬前轮：带杆，飞机按俯仰速率抬头'], ['G', '起落架收 / 放（喷气转场可以收）'],
 ];
 
+// phases of a jet-ferry flight (sim/gnc/powered.py), as the systems panel names them
+const JET_PHASE = { HOLD: '等待起飞', ROLL: '起飞滑跑', ROTATE: '抬轮', RTO: '中止起飞', CLIMB: '爬升', ENROUTE: '飞向入口点', ORBIT: '盘旋爬高', INBOUND: '对正跑道' };
 const GRADE_TEXT = { S: '教科书式着陆', A: '漂亮的着陆', B: '合格', C: '勉强落地', D: '硬着陆', F: '坠毁' };
 const ITEM_LABEL = { sink: '接地下沉率', point: '接地点', centreline: '偏离中线', speed: '接地速度', rollout: '滑跑' };
 const REGION = { wing_l: '左翼尖', wing_r: '右翼尖', tail: '体襟翼', nozzle: '发动机喷管', belly: '机腹', upper: '机背', fin: '垂尾', nose: '机头' };
@@ -433,25 +438,26 @@ export class FlightSim {
             <button data-a="restart" title="R">重飞</button><button data-a="menu">换航线</button><button data-a="exit">退出</button>
           </div>
         </div>
-        <button data-a="fold" class="fs-foldbtn"></button>
+        <div class="fs-edge"><button data-a="pause" class="fs-menubtn" title="Esc：暂停，菜单里有重飞、换航线、按键说明、退出">❚❚</button><button data-a="fold" class="fs-foldbtn"></button></div>
       </div>
       <div id="fs-sys" class="glass">
-        <h3>系统 <span class="dim">APU · 液压 · 油舱</span><em id="fs-sys-hyd"></em></h3>
-        <div class="fs-apus">${[1, 2, 3].map((n) => `<div class="fs-apu" data-i="${n - 1}"><label>APU ${n}</label><div class="fs-gauge"><i></i></div><b></b><button data-apu="${n - 1}" title="${[8, 9, 0][n - 1]}"></button></div>`).join('')}</div>
+        <h3>系统</h3>
+        <h4>液压动力 <span class="dim">APU</span><em id="fs-sys-hyd"></em></h4>
+        <div class="fs-apus">${[1, 2, 3].map((n) => `<div class="fs-apu" data-i="${n - 1}"><label>${n} 号</label><div class="fs-gauge"><i></i></div><b></b><button data-apu="${n - 1}" title="${[8, 9, 0][n - 1]}：关停 / 启动"></button></div>`).join('')}</div>
+        <h4 class="fs-sec">配重 <span class="dim">剩余推进剂</span><em id="fs-mass"></em></h4>
         <div class="fs-tanks">
           <canvas id="fs-cg" width="96" height="96" title="重心位置：方框 = 允许范围，上 = 机头"></canvas>
           <div class="fs-tk">
             <div data-t="fwd"><label>前舱</label><div class="fs-gauge"><i></i></div><b></b></div>
             <div data-t="aft_l"><label>左后舱</label><div class="fs-gauge"><i></i></div><b></b></div>
             <div data-t="aft_r"><label>右后舱</label><div class="fs-gauge"><i></i></div><b></b></div>
-            <div class="fs-mass" id="fs-mass"></div>
           </div>
         </div>
-        <div class="fs-jetsys" id="fs-jetsys"></div>
         <div class="fs-valves">
-          <button data-v="dump_fwd" title="J">前舱排放 <kbd>J</kbd></button><button data-v="dump_aft" title="K">后舱排放 <kbd>K</kbd></button>
-          <button data-v="xl" title=",">◀ 交输 <kbd>,</kbd></button><button data-v="xr" title=".">交输 ▶ <kbd>.</kbd></button>
+          <button data-v="dump_fwd" title="J：把前舱的推进剂排到机外（再按一次停止）">排掉前舱 <kbd>J</kbd></button><button data-v="dump_aft" title="K：把两个后舱的推进剂排到机外（再按一次停止）">排掉后舱 <kbd>K</kbd></button>
+          <button data-v="xl" title=",：把右后舱的推进剂抽到左后舱（再按一次关闭）">◀ 往左舱调 <kbd>,</kbd></button><button data-v="xr" title=".：把左后舱的推进剂抽到右后舱（再按一次关闭）">往右舱调 ▶ <kbd>.</kbd></button>
         </div>
+        <div class="fs-jetsys" id="fs-jetsys"></div>
         <div class="fs-surf" title="舵面实际位置：升降副翼 左 / 右（内外侧平均，正 = 后缘向下），体襟翼（正 = 向下），方向舵，减速板">
           <div><label>升降副翼 左</label><b data-s="el"></b></div><div><label>右</label><b data-s="er"></b></div>
           <div><label>体襟翼</label><b data-s="bf"></b></div><div><label>方向舵</label><b data-s="rud"></b></div>
@@ -473,8 +479,8 @@ export class FlightSim {
             <div class="fs-deps" id="fs-dep">${['五边', '近场', '远场', '自选'].map((g) => `<label>${g}</label><div>${this.deps.filter((d) => d.group === g).map((d) => `<button data-id="${d.id}" title="${d.desc}"><b>${d.name}</b><em></em></button>`).join('')}</div>`).join('')}</div>
             <div class="fs-deps fs-jdeps" id="fs-jdep"><label>本场</label><div><button data-id="local" title="从着陆场自己的跑道起飞，飞一圈回来"><b>本场起落</b><em></em></button></div>
               <label>机场</label><div>${this.airports.map((a) => `<button data-id="${a.id}" title="${a.desc_zh || ''}"><b>${a.name_zh}</b><em></em></button>`).join('') || '<span class="dim">这个着陆场附近没有可用的机场</span>'}</div></div>
-            <div class="fs-dest"><span class="fs-seg fs-sites" id="fs-site">目的地${(this.sites.length ? this.sites : [this.site]).map((x) => `<button data-id="${x.id}" title="${x.name_zh || x.name || x.id}${x.id === this.field ? '（当前着陆场）' : '：切换后重新载入场景，再接着选航线'}">${x.short_zh || x.name_zh || x.id}</button>`).join('')}</span>
-              <span class="fs-seg" id="fs-rwy"><b id="fs-dest-name"></b><button data-id="auto" title="由制导按风向选：顶风的一头">自动（顶风）</button>${(this.world?.runway?.ends || []).map((e) => `<button data-id="${e}">${e}</button>`).join('')}</span></div>
+            <div class="fs-dest"><span class="fs-lbl">目的地</span><span class="fs-seg fs-sites" id="fs-site">${(this.sites.length ? this.sites : [this.site]).map((x) => `<button data-id="${x.id}" title="${x.name_zh || x.name || x.id}${x.id === this.field ? '（当前着陆场）' : '：切换后重新载入场景，再接着选航线'}">${x.short_zh || x.name_zh || x.id}</button>`).join('')}</span>
+              <b id="fs-dest-name" class="fs-lbl"></b><span class="fs-seg" id="fs-rwy"><button data-id="auto" title="由制导按风向选：顶风的一头">自动（顶风）</button>${(this.world?.runway?.ends || []).map((e) => `<button data-id="${e}">${e}</button>`).join('')}</span></div>
             <div class="fs-rinfo" id="fs-rinfo"></div>
           </div>
         </div>
@@ -483,19 +489,33 @@ export class FlightSim {
           <label>环境</label><div class="fs-envs" id="fs-env">${ENVS.map((e) => `<button data-id="${e.id}" title="${e.desc}"><b>${e.name}</b></button>`).join('')}</div><em id="fs-env-desc"></em>
         </div>
         <div class="fs-opts">
-          <span class="fs-seg" id="fs-diff" title="操纵辅助和评分的严格程度">难度${DIFFICULTIES.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span>
-          <span class="fs-seg" id="fs-inc" title="飞行中的意外：鸟撞、雷击、APU 故障、燃料泄漏、起落架卡住、爆胎">意外情况${INC_LEVELS.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span>
+          <span class="fs-optg" title="操纵辅助和评分的严格程度"><span class="fs-lbl">难度</span><span class="fs-seg" id="fs-diff">${DIFFICULTIES.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span></span>
+          <span class="fs-optg" title="飞行中的意外：鸟撞、雷击、APU 故障、燃料泄漏、起落架卡住、爆胎"><span class="fs-lbl">意外情况</span><span class="fs-seg" id="fs-inc">${INC_LEVELS.map((e) => `<button data-id="${e.id}" title="${e.desc}">${e.name}</button>`).join('')}</span></span>
           <label>起始视角 <select id="fs-view"><option value="chase">机外追随</option><option value="cockpit">驾驶舱</option></select></label>
           <label><input type="checkbox" id="fs-voice"> 语音告警和高度播报（英文）</label>
         </div>
         <div class="fs-go"><span class="fs-hint dim">按键说明起飞后会显示几秒，飞行中按 <kbd>F1</kbd> 再看</span><button data-a="tutorial" title="第一次飞？一步步带你完成一次进近着陆">新手教程</button><button class="accent" data-a="start">开始飞行 <kbd>Enter</kbd></button></div>
       </div></div>
+      <div id="fs-pause" class="fs-modal"><div class="fs-box glass">
+        <div class="fs-phead"><span class="fs-picon"><svg viewBox="0 0 18 18"><rect x="3.5" y="2.5" width="4" height="13" rx="1.4"/><rect x="10.5" y="2.5" width="4" height="13" rx="1.4"/></svg></span><h2>已暂停</h2><p>飞行停在这一刻，继续时从这里接着飞</p></div>
+        <div class="fs-pmenu">
+          <button class="accent fs-pmain" data-a="resume">继续飞行 <kbd>Esc</kbd></button>
+          <div class="fs-pgroup">
+            <button data-a="restart">重飞 <kbd>R</kbd></button>
+            <button data-a="menu">换航线</button>
+            <button data-a="help">按键说明 <kbd>F1</kbd></button>
+            <button data-a="tutorial">新手教程</button>
+          </div>
+          <div class="fs-pgroup"><button class="fs-pexit" data-a="exit">退出模拟飞行</button></div>
+        </div>
+      </div></div>
       <div id="fs-score" class="fs-modal"><div class="fs-box glass"><div id="fs-score-body"></div>
-        <div class="fs-go"><button class="accent" data-a="restart">再飞一次 <kbd>R</kbd></button><button data-a="menu">换航线</button><button data-a="closescore">关闭</button></div>
+        <div class="fs-go"><button class="accent" data-a="restart">再飞一次 <kbd>R</kbd></button><button data-a="replay" title="从接地前 20 秒起回放这次飞行，可以换任意视角">看回放</button><button data-a="menu">换航线</button><button data-a="closescore">关闭</button></div>
       </div></div>`;
     const q = (s) => this.root.querySelector(s);
     this.el = { vignette: q('#fs-vignette'), alert: q('#fs-alert'), alertList: q('#fs-alert ul'), master: q('.fs-master'), panel: q('#fs-panel'),
-      fd: q('#fs-fd'), cue: q('#fs-cue'), info: q('#fs-info'), help: q('#fs-help'), start: q('#fs-start'), score: q('#fs-score'), scoreBody: q('#fs-score-body') };
+      fd: q('#fs-fd'), cue: q('#fs-cue'), info: q('#fs-info'), help: q('#fs-help'), start: q('#fs-start'), score: q('#fs-score'), scoreBody: q('#fs-score-body'),
+      pause: q('#fs-pause') };
     this.chips = Object.fromEntries([...this.root.querySelectorAll('.fs-chips [data-c]')].map((e) => [e.dataset.c, e]));
     this.el.sys = q('#fs-sys'); this.el.sysHyd = q('#fs-sys-hyd'); this.el.cg = q('#fs-cg'); this.el.mass = q('#fs-mass');
     this.apuRows = [...this.root.querySelectorAll('.fs-apu')].map((r) => ({ bar: r.querySelector('i'), val: r.querySelector('b'), btn: r.querySelector('button') }));
@@ -534,6 +554,8 @@ export class FlightSim {
       if (b.dataset.apu) { this._apu(+b.dataset.apu); b.blur(); return; }
       if (b.dataset.v) { this._valve(b.dataset.v); b.blur(); return; }
       const a = b.dataset.a;
+      if (a === 'pause') { this.pause(); b.blur(); return; }
+      if (b.closest('#fs-pause')) this.pause(false);        // every item of the Esc menu lets the flight go on
       if (a === 'start') this.start();
       else if (a === 'tutorial') { this.close(); this.hooks.tutorial?.(); }
       else if (a === 'close') this.close();
@@ -545,6 +567,7 @@ export class FlightSim {
       else if (a === 'sys') document.body.classList.toggle('fs-sys');
       else if (a === 'fold') this.toggleFold();
       else if (a === 'closescore') this.el.score.classList.remove('on');
+      else if (a === 'replay') { this.el.score.classList.remove('on'); this.hooks.replay?.(this._report); }
       b.blur();
     });
     this.el.map = q('#fs-map'); this.el.rinfo = q('#fs-rinfo');
@@ -594,6 +617,17 @@ export class FlightSim {
   open() { this.el.score.classList.remove('on'); this.el.start.classList.add('on'); this._checkKey = ''; this._syncDialog(); }
   close() { this.el.start.classList.remove('on'); }
   toggleHelp(on) { this.el.help.classList.toggle('on', on); }
+  get pauseOpen() { return this.el.pause.classList.contains('on'); }
+  /** the Esc menu: the flight is held while it is up, and goes on afterwards if it was running before */
+  pause(on = !this.pauseOpen) {
+    if (on === this.pauseOpen || (on && !this.active)) return;
+    this.el.pause.classList.toggle('on', on);
+    if (on) {
+      this._pauseHeld = !this.link.latest?.paused;
+      this.link.send({ type: 'sim', action: 'pause' });
+      this.audio.silence();
+    } else if (this._pauseHeld) { this._pauseHeld = false; this.link.send({ type: 'sim', action: 'resume' }); }
+  }
   /** fold / unfold the flight panel in the view flown now (remembered for that view) */
   toggleFold() {
     const k = this.cockpit ? 'in' : 'out';
@@ -701,7 +735,12 @@ export class FlightSim {
       } else h += `<em>${this.link.connected ? '正在计算航线…' : '离线预览'}</em><span>${where}。</span>`;
       h += `<span class="dim">${d.desc}</span>`;
     }
-    el.innerHTML = h;
+    el.innerHTML = h + this._bestHtml();
+  }
+  /** the route dialog's line with the personal record of the selected route at the selected difficulty */
+  _bestHtml() {
+    const r = this._records()[this._recordKey()];
+    return r && r.n ? `<span class="fs-rbest">${r.best >= 0 ? `个人最好 <b>${r.grade} · ${r.best} 分</b>` : '还没有成功落地'}（手动 ${r.n} 次）</span>` : '';
   }
 
   // map of the world's real land cover with the departure places; a click picks a place or a free position
@@ -751,20 +790,28 @@ export class FlightSim {
   }
   /** land cover -> a small picture, once (worldgen channels: R forest, G farmland, B urban, A water depth) */
   _mapBase() {
-    if (this._mapImg !== undefined) return this._mapImg;
+    // (built again once the satellite imagery's sea colour is known: the sea under the imagery matches it)
+    const sea = this.hooks.sat?.()?.sea || null;
+    if (this._mapImg !== undefined && this._mapSea === !!sea) return this._mapImg;
+    this._mapSea = !!sea;
     const t = this.terrain, S = this.el.map.width;
     if (!t || !t.landcover) return (this._mapImg = null);
     const img = new ImageData(S, S), px = img.data, lc = t.landcover, n = t.size;
     const mix = (c, k, r, g, b) => { c[0] += (r - c[0]) * k; c[1] += (g - c[1]) * k; c[2] += (b - c[2]) * k; };
     // desert sites: dry scrub instead of meadow, and the ground layer's bare soil and lakebed / gypsum crust
     const gd = this.world?.ground ? t.ground : null, base = gd ? [96, 90, 68] : [58, 74, 60];
+    // the open sea carries no land-cover water depth: there the height (below sea level) says it is water
+    const ext = t.extent || this.world?.map?.extent || 204800, below = (x, y) => !!t.heightAt && t.heightAt(((x + 0.5) / S - 0.5) * ext, (0.5 - (y + 0.5) / S) * ext) < 0;
     for (let y = 0; y < S; y++) {
       const ty = Math.min(n - 1, Math.floor((1 - (y + 0.5) / S) * n));         // row 0 of the data is south
       for (let x = 0; x < S; x++) {
         const o = (ty * n + Math.min(n - 1, Math.floor((x + 0.5) / S * n))) * 4, c = [...base];
         if (gd) { mix(c, gd[o / 2] / 255 * 0.85, 138, 118, 86); mix(c, gd[o / 2 + 1] / 255, 214, 208, 192); }
         mix(c, lc[o] / 255 * 0.8, 30, 52, 38); mix(c, lc[o + 1] / 255 * 0.7, 86, 96, 60); mix(c, lc[o + 2] / 255 * 0.9, 132, 132, 140);
-        if (lc[o + 3] > 0) { c[0] = 22; c[1] = 44; c[2] = 68; mix(c, Math.min(1, lc[o + 3] / 60), 12, 26, 46); }
+        if (lc[o + 3] > 0 || below(x, y)) {
+          if (sea) { c[0] = sea[0]; c[1] = sea[1]; c[2] = sea[2]; }
+          else { c[0] = 22; c[1] = 44; c[2] = 68; mix(c, lc[o + 3] > 0 ? Math.min(1, lc[o + 3] / 60) : 1, 12, 26, 46); }
+        }
         const i = (y * S + x) * 4; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255;
       }
     }
@@ -780,6 +827,13 @@ export class FlightSim {
     const base = this._mapBase();
     if (base) g.drawImage(base, 0, 0); else { g.fillStyle = '#16283a'; g.fillRect(0, 0, cv.width, cv.height); }
     g.setTransform(k, 0, 0, k, 0, 0);
+    // the real ground where the site has satellite imagery (ui/satmap.js), slightly dimmed so the route stands out
+    const sat = this.hooks.sat?.();
+    if (sat && sat.levels.length) {
+      g.imageSmoothingQuality = 'high';
+      for (const lv of sat.levels) g.drawImage(lv.canvas, X(lv.e - lv.half), Y(lv.n + lv.half), 2 * lv.half / ext * S, 2 * lv.half / ext * S);
+      g.fillStyle = 'rgba(6, 12, 20, 0.28)'; g.fillRect(0, 0, S, S);
+    }
     // range rings
     g.strokeStyle = 'rgba(255,255,255,0.13)'; g.lineWidth = 1; g.fillStyle = 'rgba(255,255,255,0.4)'; g.font = '9px sans-serif'; g.textAlign = 'left';
     for (const km of [25, 50, 75, 100]) {
@@ -860,6 +914,7 @@ export class FlightSim {
     const { minutes, ...route } = this._resetMsg();
     this.routeName = this._routeName();
     this.el.score.classList.remove('on');
+    this.el.pause.classList.remove('on'); this._pauseHeld = false;
     this.hooks.clearEpisode();
     // the simulator starts the new flight in MANUAL itself (one message: no stale stick or levers)
     // incidents always ride along (also 'off'): the simulator then arms the airframe's structural failure at 0 %;
@@ -873,7 +928,8 @@ export class FlightSim {
     document.body.classList.toggle('fs-sys', this.fuel !== 'nominal');
     this.link.send({ type: 'sim', action: 'resume' });
     this.hooks.setMode('MANUAL', false);
-    this._scored = false; this._finalT = 0; this._lastFt = null;
+    this._scored = false; this._finalT = 0; this._lastFt = null; this._report = null;
+    this._flightKey = this._lesson ? null : this._recordKey();
     this._clearIncidents();
     this.audio.silence();
   }
@@ -888,6 +944,7 @@ export class FlightSim {
   }
   exit() {
     if (!this.active) return;
+    this.pause(false);
     this.active = false;
     document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold');
     this._fold = null;
@@ -908,10 +965,14 @@ export class FlightSim {
       if (this.dialogOpen) { this.close(); return true; }
       if (this.el.score.classList.contains('on')) { this.el.score.classList.remove('on'); return true; }
       if (this.el.help.classList.contains('on')) { this.toggleHelp(false); return true; }
+      if (this.active) { this.pause(); return true; }
       return false;
     }
     if (this.dialogOpen) { if (e.code === 'Enter' || e.code === 'NumpadEnter') this.start(); return true; }   // the dialog swallows the flight keys
     if (!this.active) return false;
+    // the Esc menu holds the flight: its keys do nothing, except flying again
+    if (this.pauseOpen) { if (e.code === 'KeyR') this.restart(); if (e.code === 'F1') e.preventDefault(); return true; }
+    if (e.code === 'KeyN' && !document.body.classList.contains('fs-full')) { if (!e.repeat) this.hooks.mapBig?.(); return true; }
     if (e.code === 'F1') { e.preventDefault(); this.toggleHelp(); return true; }
     if (e.code === 'Tab') { e.preventDefault(); document.body.classList.toggle('fs-full'); return true; }
     if (e.code === 'KeyM') { this.toggleMode(); return true; }
@@ -954,7 +1015,7 @@ export class FlightSim {
     const fresh = list.filter((x) => !this._warnIds.has(x.id));
     this._warnIds = new Set(list.map((x) => x.id));
     this._showWarnings(list);
-    if (st.paused) this.audio.silence(); else { this.audio.update(list, fresh); this._callouts(st, list); }
+    if (st.paused || st._replay) this.audio.silence(); else { this.audio.update(list, fresh); this._callouts(st, list); }
     // landing report
     const L = st.landing;
     if (L && L.final && !this._scored) {
@@ -1023,9 +1084,10 @@ export class FlightSim {
     if (this._engHtml !== html1) { this._engHtml = html1; this.root.querySelector('#fs-eng').innerHTML = html1; }
     if (!document.body.classList.contains('fs-sys')) return;
     const names = ['左外', '左内', '右内', '右外'];
-    const html2 = `<h4>发动机 <span class="dim">${p.glide ? '已转入滑翔' : p.phase}</span><em>${Math.round(flow)} kg/h</em></h4>`
+    const left = mins !== null && mins < 99 ? `还能飞 ${Math.round(mins)} 分` : '';
+    const html2 = `<h4>发动机燃油 <span class="dim">${p.glide ? '已转入滑翔' : JET_PHASE[p.phase] || p.phase}</span><em title="现在每小时烧 ${Math.round(flow)} kg">${left}</em></h4>`
       + `<div class="fs-engcells">${e.n.map((v, i) => `<div class="${e.failed[i] ? 'bad' : e.run[i] ? 'on' : ''}"><label>${names[i]}</label><b>${e.failed[i] ? '失效' : e.run[i] ? `${Math.round(v)}%` : '停车'}</b><small>${e.thrust[i].toFixed(0)} kN</small></div>`).join('')}</div>`
-      + `<div class="fs-jetfuel"><label>燃油</label><div class="fs-gauge"><i class="${p.fuel < 1200 ? 'bad' : p.fuel < 3000 ? 'mid' : ''}" style="width:${Math.min(100, p.fuel / p.cap * 100).toFixed(0)}%"></i></div><b>${Math.round(p.fuel)} kg</b></div>`;
+      + `<div class="fs-jetfuel"><label>油箱</label><div class="fs-gauge"><i class="${p.fuel < 1200 ? 'bad' : p.fuel < 3000 ? 'mid' : ''}" style="width:${Math.min(100, p.fuel / p.cap * 100).toFixed(0)}%"></i></div><b>${(p.fuel / 1000).toFixed(1)} t</b></div>`;
     if (this._jetSysHtml !== html2) { this._jetSysHtml = html2; this.root.querySelector('#fs-jetsys').innerHTML = html2; }
   }
   /** the cue line while the engines fly the vehicle: take-off, climb, cruise, the cut */
@@ -1093,7 +1155,7 @@ export class FlightSim {
         + (c.fuel < c.fuel_est * 1.15 ? '<span class="bad">带的油不够这条航线：中途可能要滑翔。</span>' : '');
     }
     h += `<span class="dim">${this.jfrom === 'local' ? '从着陆场自己的跑道起飞，绕出去爬到巡航高度再回来。' : a?.desc_zh || ''}</span>`;
-    el.innerHTML = h;
+    el.innerHTML = h + this._bestHtml();
   }
   /** route map in the jet mode: the airports as runway symbols, the planned route */
   _mapJet(g, X, Y, S, ext) {
@@ -1220,13 +1282,15 @@ export class FlightSim {
     if (!s || !document.body.classList.contains('fs-sys')) return;
     const put = (el, text) => { if (el._t !== text) { el._t = text; el.textContent = text; } };
     const cls = (el, c) => { if (el._c !== c) { el._c = c; el.className = c; } };
-    put(this.el.sysHyd, `液压 ${s.hyd}/3 · 舵面速率 ${Math.round(s.rate * 100)}%`);
+    put(this.el.sysHyd, `${s.hyd}/3 套 · 舵面速度 ${Math.round(s.rate * 100)}%`);
     cls(this.el.sysHyd, s.hyd >= 3 ? '' : s.hyd === 2 ? 'mid' : 'bad');
     s.apu.forEach((a, i) => {
       const r = this.apuRows[i];
       r.bar.style.width = `${Math.min(100, a.fuel / 30 * 100).toFixed(0)}%`;          // gauge full scale 30 kg: about what a long route starts with
       cls(r.bar, a.dead ? 'bad' : a.min !== null && a.min < 0.6 ? 'bad' : a.fuel < 4 ? 'mid' : '');
-      put(r.val, a.failed ? '故障' : a.dead ? '耗尽' : a.leak ? `泄漏 ${a.fuel.toFixed(1)} kg` : `${a.fuel > 12 ? Math.round(a.fuel) : a.fuel.toFixed(1)} kg${a.min !== null && a.fuel < 60 ? ` · ${a.min < 10 ? a.min.toFixed(1) : Math.round(a.min)} 分` : ''}`);
+      // how long it lasts first: that is what the pilot plans with
+      const kg = `${a.fuel > 12 ? Math.round(a.fuel) : a.fuel.toFixed(1)} kg`;
+      put(r.val, a.failed ? '故障' : a.dead ? '烧完了' : a.leak ? `漏油 ${a.fuel.toFixed(1)} kg` : a.min !== null && a.min < 600 && a.fuel < 60 ? `还剩 ${a.min < 10 ? a.min.toFixed(1) : Math.round(a.min)} 分 · ${kg}` : kg);
       put(r.btn, a.dead ? '—' : a.on ? (a.p > 0.6 ? '运行' : '启动中') : '已关');
       cls(r.btn, a.dead ? 'bad' : a.on ? (a.p > 0.6 ? 'on' : 'mid') : '');
     });
@@ -1235,7 +1299,7 @@ export class FlightSim {
       r.bar.style.width = `${Math.min(100, s.tank[k] / s.cap[k] * 100).toFixed(0)}%`;
       put(r.val, `${Math.round(s.tank[k])} kg`);
     }
-    put(this.el.mass, `着陆重量 ${(s.mass / 1000).toFixed(1)} t`);
+    put(this.el.mass, `全机 ${(s.mass / 1000).toFixed(1)} t`);
     const v = this.valves;
     cls(v.dump_fwd, s.dump_fwd ? 'on' : ''); cls(v.dump_aft, s.dump_aft ? 'on' : '');
     cls(v.xl, s.xfeed === -1 ? 'on' : ''); cls(v.xr, s.xfeed === 1 ? 'on' : '');
@@ -1311,7 +1375,7 @@ export class FlightSim {
     set(c.brake, (st.brakes || 0) > 0.05 ? (st.inc?.tyre ? `刹车 ● ${st.inc.tyre === 'left' ? '仅右' : '仅左'}` : '刹车 ●') : '刹车', (st.brakes || 0) > 0.05 ? 'ok' : '');
     // the systems button carries the hydraulic state, so a lost system shows without opening the panel
     const hyd = st.sys ? st.sys.hyd : 3, cgBad = st.sys && st.sys.cg.state !== 'ok';
-    const sysT = `系统 ${hyd}/3${cgBad ? ' · 重心' : ''}`, sysC = `fs-sysbtn${hyd < 2 ? ' bad' : hyd < 3 || cgBad ? ' mid' : ''}`;
+    const sysT = `液压 ${hyd}/3${cgBad ? ' · 重心' : ''}`, sysC = `fs-sysbtn${hyd < 2 ? ' bad' : hyd < 3 || cgBad ? ' mid' : ''}`;
     if (this.sysBtn._t !== sysT) { this.sysBtn._t = sysT; this.sysBtn.textContent = sysT; }
     if (this.sysBtn._c !== sysC) { this.sysBtn._c = sysC; this.sysBtn.className = sysC; }
     const t = manual ? '交给自动驾驶' : '我来驾驶';
@@ -1484,7 +1548,29 @@ export class FlightSim {
   }
 
   // ------------------------------------------------------------------ score card
+  /** the replay was left: back to the score card it was started from (not after a new flight has begun) */
+  replayEnded() { if (this.active && this._scored && this._report) this.el.score.classList.add('on'); }
+
+  /** personal records, per site / kind of flight / departure / difficulty: { best, grade, n } (hand-flown landings) */
+  _records() { try { return JSON.parse(localStorage.getItem('pl.fs.records') || '{}') || {}; } catch { return {}; } }
+  _recordKey(difficulty = this.difficulty) { return [this.field || 'ksc', this.kind, this.kind === 'jet' ? this.jfrom : this.from, difficulty].join('|'); }
+  /** count this landing; returns the line for the score card ('' for the autopilot's and the lesson's landings) */
+  _record(L, total, grade) {
+    if (!this._flightKey || L.pilot !== 'MANUAL') return '';
+    const all = this._records(), r = all[this._flightKey] || { best: -1, grade: '', n: 0 };
+    const prev = r.best, first = r.n === 0;
+    r.n++;
+    if (!L.crash && Math.round(total) > r.best) { r.best = Math.round(total); r.grade = grade; }
+    all[this._flightKey] = r;
+    try { localStorage.setItem('pl.fs.records', JSON.stringify(all)); } catch { /* private mode */ }
+    const nth = `这条航线第 ${r.n} 次手动着陆`;
+    if (first) return nth;
+    if (!L.crash && Math.round(total) > prev) return `<span class="ok">新纪录！</span>${prev >= 0 ? `之前最好 ${prev} 分 · ` : ''}${nth}`;
+    return `${r.best >= 0 ? `个人最好 ${r.best} 分（${r.grade}）· ` : ''}${nth}`;
+  }
+
   _showScore(L) {
+    this._report = L;
     const s = L.score || { items: [], total: 0, grade: 'F' };
     const td = L.td, stop = L.stop;
     // full-mark bands of this flight's difficulty (sim/scoring.py); the strict set if the simulator sent none
@@ -1530,10 +1616,18 @@ export class FlightSim {
     notes.push(L.pilot === 'MANUAL' ? `手动接地（空中 ${Math.round((L.manual_share || 0) * 100)}% 的时间由你驾驶）` : '由自动驾驶接地');
     this.el.scoreBody.innerHTML = html`
       <div class="fs-flown">${this.routeName || ''}${L.difficulty ? ` · 难度：${(DIFFICULTIES.find((d) => d.id === L.difficulty) || {}).name || L.difficulty}` : ''}</div>
-      <div class="fs-grade g${s.grade}"><b>${s.grade}</b><div><strong>${GRADE_TEXT[s.grade] || ''}</strong><span>${s.total.toFixed(0)} / 100 分</span></div></div>
+      <div class="fs-grade g${s.grade}"><b>${s.grade}</b><div><strong>${GRADE_TEXT[s.grade] || ''}</strong><span>${s.total.toFixed(0)} / 100 分</span><em class="fs-best">${this._record(L, s.total, s.grade)}</em></div></div>
       <table class="fs-items">${s.items.map((it) => `<tr><td>${ITEM_LABEL[it.key] || it.key}</td><td>${val[it.key] ?? ''}</td>
         <td><div class="fs-bar"><i style="width:${(it.pts / it.max * 100).toFixed(0)}%"></i></div></td><td>${it.pts.toFixed(0)}<em>/${it.max}</em></td></tr>`).join('')}</table>
+      <canvas class="fs-debrief" title="左：进近剖面（实际航迹对比制导剖面）；右：接地前 15 秒的主轮高度和下沉率"></canvas>
       <ul class="fs-notes">${notes.map((n) => `<li>${n}</li>`).join('')}</ul>`;
     this.el.score.classList.add('on');
+    // the lesson has its own closing card over this one: no replay from there
+    this.el.score.querySelector('[data-a="replay"]').style.display = this._lesson || !this.link.recSpan ? 'none' : '';
+    // debrief chart from the flight recorder (the recording runs on for 12 s after the flight has ended)
+    const cv = this.el.scoreBody.querySelector('.fs-debrief'), track = this.link.track;
+    const drawn = drawDebrief(cv, { track, runway: this.world?.runway, end: td?.rwy, td, tEnd: track.length ? track[track.length - 1][0] : null,
+      targets: L.targets, approach: this.hooks.plan?.()?.approach });
+    if (!drawn) cv.remove();
   }
 }
