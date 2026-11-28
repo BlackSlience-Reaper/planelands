@@ -136,17 +136,68 @@ def dumps(msg):
 
 # --------------------------------------------------------------------------- app
 class App:
-    def __init__(self, sim):
+    def __init__(self, sim, make_sim=None):
+        """make_sim(field) -> a new Simulator for that landing site (None: no site switching)."""
         self.sim = sim
+        self.make_sim = make_sim
         self.clients = set()
         self.seq = 0
         self.perf = {"rtf": 0.0, "load": 0.0}
         self._hello = None
+        self._field_lock = asyncio.Lock()
 
     def hello(self):
         if self._hello is None:
             self._hello = dumps(self.sim.hello_message())
         return self._hello
+
+    def _build_sim(self, field):
+        """Runs in a worker thread: the site's assets (built on first use - downloads, about a minute)
+        and a Simulator for it (terrain, trim tables, planner process)."""
+        from worldgen.build import default_field, load_sites
+        known = [s["id"] for s in load_sites().get("sites", [])]
+        if field not in known:
+            raise ValueError(f"unknown landing site {field!r}")
+        if getattr(sys, "frozen", False):
+            # the packaged app ships every site's data and its install directory may be read-only
+            from worldgen.build import field_dir
+            if not (field_dir(field) / "terrain_height.f32").exists():
+                raise RuntimeError(f"the data of landing site {field!r} is not part of this build")
+        else:
+            from worldgen.build import ensure_assets
+            ensure_assets(field=field)
+        return self.make_sim(None if field == default_field() else field)
+
+    async def switch_field(self, ws, field):
+        """A client asked for landing site ``field``: replace the Simulator by one for that site (the
+        site is fixed per Simulator, sim/simulator.py) and tell every client; a failure goes back to
+        the asking client only.  Building happens off the event loop so the running flight and the
+        other clients are not frozen meanwhile."""
+        field = str(field or "")
+        async with self._field_lock:
+            if field != self.sim.field:
+                if self.make_sim is None:
+                    await ws.send(dumps({"type": "field_error", "id": field, "text": "site switching is not available"}))
+                    return
+                print(f"[field] switching to {field!r} ...", flush=True)
+                try:
+                    new = await asyncio.get_running_loop().run_in_executor(None, self._build_sim, field)
+                except Exception as e:
+                    print(f"[field] switching to {field!r} failed: {e!r}", flush=True)
+                    try:
+                        await ws.send(dumps({"type": "field_error", "id": field, "text": str(e) or repr(e)}))
+                    except Exception:
+                        pass
+                    return
+                old, self.sim = self.sim, new
+                self._hello = None
+                if hasattr(old.guidance, "close"):
+                    old.guidance.close()
+                print(f"[field] now at {field!r}", flush=True)
+                self._send_all(self.hello())
+                self._send_all(dumps({"type": "field", "id": field}))
+                return
+        await ws.send(dumps({"type": "field", "id": field}))
 
     async def handler(self, ws):
         self.clients.add(ws)
@@ -164,6 +215,10 @@ class App:
                 except (ValueError, TypeError):
                     continue
                 if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "field":
+                    # may take a minute: its own task, so this client's other messages keep flowing
+                    asyncio.ensure_future(self.switch_field(ws, msg.get("id")))
                     continue
                 try:
                     self.sim.handle(msg)
@@ -185,7 +240,6 @@ class App:
         broadcast(self.clients, text)
 
     async def loop(self):
-        sim = self.sim
         period = 1.0 / STATE_HZ
         last = time.perf_counter()
         tick = 0
@@ -193,6 +247,7 @@ class App:
         acc_wall_t0 = last
         deadline = time.perf_counter()
         while True:
+            sim = self.sim                      # replaced when the landing site changes (switch_field)
             deadline += period
             t0 = time.perf_counter()
             dt = min(t0 - last, 0.1)
@@ -248,21 +303,33 @@ class App:
                 await asyncio.sleep(0.002)
 
 
-async def main_async(args):
+async def main_async(args, *, on_listening=None):
     from websockets.asyncio.server import serve
 
     from sim.simulator import Simulator
-    sim = Simulator(seed=args.seed, guidance=args.guidance, planner="async", spawn=args.spawn)
-    app = App(sim)
-    async with serve(app.handler, args.host, args.ws_port, max_size=2 ** 20, compression=None,
-                     ping_interval=20, ping_timeout=20):
-        print(f"[ws] simulation server on ws://localhost:{args.ws_port}", flush=True)
-        print(f"\n  >>> open  http://localhost:{args.http_port}  in a WebGL2 browser <<<\n", flush=True)
-        try:
+    def make_sim(field=None):
+        return Simulator(seed=args.seed, guidance=args.guidance, planner="async", spawn=args.spawn, field=field)
+
+    app = App(make_sim(), make_sim)
+    try:
+        async with serve(app.handler, args.host, args.ws_port, max_size=2 ** 20, compression=None,
+                         ping_interval=20, ping_timeout=20) as ws:
+            port = ws.sockets[0].getsockname()[1] if on_listening else args.ws_port
+            if on_listening:
+                on_listening(port)
+            print(f"[ws] simulation server on ws://localhost:{port}", flush=True)
+            print(f"\n  >>> open  http://localhost:{args.http_port}  in a WebGL2 browser <<<\n", flush=True)
             await app.loop()
-        finally:
-            if hasattr(sim.guidance, "close"):
-                sim.guidance.close()
+    finally:
+        if hasattr(app.sim.guidance, "close"):
+            app.sim.guidance.close()
+
+
+def add_simulator_args(ap):
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--guidance", default="scp_mpc", help="scp_mpc (default) or hold_glide")
+    ap.add_argument("--spawn", default="feasible", choices=["feasible", "any"],
+                    help="random spawns limited to the reachable energy band (default) or anywhere")
 
 
 def main():
@@ -270,11 +337,10 @@ def main():
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--http-port", type=int, default=8000)
     ap.add_argument("--ws-port", type=int, default=8765)
-    ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--guidance", default="scp_mpc", help="scp_mpc (default) or hold_glide")
-    ap.add_argument("--spawn", default="feasible", choices=["feasible", "any"],
-                    help="random spawns limited to the reachable energy band (default) or anywhere")
+    add_simulator_args(ap)
     ap.add_argument("--no-http", action="store_true", help="do not start the static file server")
+    ap.add_argument("--site", choices=["real", "procedural"], default=None,
+                    help='terrain: real DEM around the KSC SLF or the procedural world (default: shared/world.json "site")')
     args = ap.parse_args()
 
     try:
@@ -283,7 +349,7 @@ def main():
         print("[assets] worldgen not available - skipping asset generation", flush=True)
     else:
         try:
-            ensure_assets()
+            ensure_assets(site=args.site)
         except Exception as e:
             print(f"[assets] WARNING: asset generation failed: {e!r}", flush=True)
 

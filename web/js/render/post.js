@@ -224,7 +224,8 @@ void main(){
       if (tg.x < 0.0) col += Tv * uSunIntensity * 160.0 * limb * disc;
     }
     // stars at night / at high altitude
-    float dark = 1.0 - smoothstep(0.0, 0.04, luma(col) / max(uSunIntensity, 1e-3));
+    // against the daylight level, not the present source: under the (dim) moon the sky is still dark enough for stars
+    float dark = 1.0 - smoothstep(0.0, 0.04, luma(col) / 20.0);
     col += starField(rd) * dark * uStars;
     // lightning glow behind / between the clouds
     if (uFlash.w > 0.0){

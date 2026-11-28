@@ -74,6 +74,8 @@ export class SimLink {
         case 'plan': this.onPlan?.(m); break;
         case 'mpc': this.onMpc?.(m); break;
         case 'spawn_check': this.onSpawnCheck?.(m); break;
+        case 'pw_check': this.onPwCheck?.(m); break;
+        case 'field': case 'field_error': this.onField?.(m); break;
       }
     };
     if (this.local) {

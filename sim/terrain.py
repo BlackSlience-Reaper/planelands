@@ -32,7 +32,14 @@ class Terrain:
         self.size = 0
         self.extent = 1.0
         self.loaded = False
+        # other level strips (a powered flight's departure runway, Simulator._pw_reset): (cx, cy, dx, dy,
+        # half length, half width, elevation); empty in an unpowered flight
+        self.extra = []
         self.reload(verbose)
+
+    def add_strip(self, c, d, half_len, half_w, elev):
+        self.extra.append((float(c[0]), float(c[1]), float(d[0]), float(d[1]), float(half_len), float(half_w),
+                           float(elev)))
 
     def reload(self, verbose=True):
         m = self.world["map"]
@@ -90,6 +97,10 @@ class Terrain:
         """Ground (or water surface) height at (E, N): runway exact, else heightmap (>= sea level)."""
         if self.on_runway(e, n):
             return self.rwy_elev
+        for cx, cy, dx, dy, la, lc, el in self.extra:
+            de, dn = e - cx, n - cy
+            if abs(de * dx + dn * dy) <= la and abs(de * dy - dn * dx) <= lc:
+                return el
         h = self.map_height(e, n)
         if not self.loaded:
             # flat world: blend runway elevation in its vicinity, 0 elsewhere

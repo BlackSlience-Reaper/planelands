@@ -1,0 +1,4 @@
+# Only for building the real-terrain world (worldgen/realsite.py, world.json "site": "real").
+# The simulator and server.py do not need these once web/data/ is built.
+Pillow>=10.0       # terrarium elevation PNG tiles
+tifffile>=2023.1   # ESA WorldCover GeoTIFF tiles (deflate, decoded with the standard zlib)

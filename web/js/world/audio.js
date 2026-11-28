@@ -183,7 +183,9 @@ export class StormAudio {
   constructor() {
     this.ctx = null;
     this.aero = null;            // AeroAudio (aero_audio.js): the airflow sound, on the same context / master bus
+    this.extras = [];            // more sources on the same context / bus (cabin_audio.js): .attach(ctx, master)
     this.enabled = true;
+    this.volume = 1;             // the page's volume slider (linear), on top of the on / off switch
     this.ambient = 0;
     this.lis = { pos: [0, 0, 0], vel: [0, 0, 0], groundY: 0, right: [1, 0, 0], inCockpit: false };
     this.worker = null;
@@ -232,7 +234,7 @@ export class StormAudio {
     try { this.ctx = new AC(); } catch { return; }
     const ctx = this.ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = this.enabled ? 0.9 : 0;
+    this.master.gain.value = this.enabled ? 0.9 * this.volume : 0;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -10; comp.knee.value = 8; comp.ratio.value = 6; comp.attack.value = 0.002; comp.release.value = 0.4;
     // a close strike's first N-waves are faster than the compressor: soft saturation instead of
@@ -263,6 +265,18 @@ export class StormAudio {
     this.setRain(this.ambient);
     this._applyListener(true);
     if (this.aero) this.aero.attach(ctx, this.master);
+    for (const x of this.extras) x.attach(ctx, this.master);
+  }
+
+  /** another sound source on this context and master bus (attached once the context exists) */
+  attachExtra(x) {
+    this.extras.push(x);
+    if (this.ctx) x.attach(this.ctx, this.master);
+  }
+
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.master) this.master.gain.setTargetAtTime(this.enabled ? 0.9 * this.volume : 0, this.ctx.currentTime, 0.05);
   }
 
   /** the airflow sound shares the context (created on the first user gesture) and the master bus */
@@ -274,7 +288,7 @@ export class StormAudio {
   setEnabled(v) {
     this.enabled = v;
     if (this.aero) this.aero.setEnabled(v);
-    if (this.master) this.master.gain.setTargetAtTime(v ? 0.9 : 0, this.ctx.currentTime, 0.1);
+    if (this.master) this.master.gain.setTargetAtTime(v ? 0.9 * this.volume : 0, this.ctx.currentTime, 0.1);
   }
 
   /** ambient: rain around a camera near the ground (0..1) */

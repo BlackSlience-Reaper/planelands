@@ -80,7 +80,7 @@ def R_to_euler_ned(R):
 class Context:
     """Quantities held constant over one integration step."""
     __slots__ = ("ctrl", "gear_pos", "chute", "wind_w", "gust_b", "brakes", "steer",
-                 "frozen_aero", "gear_active")
+                 "frozen_aero", "gear_active", "cg_off", "thrust")
 
     def __init__(self):
         self.ctrl = np.zeros(7)
@@ -92,6 +92,8 @@ class Context:
         self.steer = 0.0
         self.frozen_aero = None      # (F, M) to reuse in all stages (ground sub-steps)
         self.gear_active = True
+        self.cg_off = None           # CG offset from the nominal CG, body frame [m] (None: nominal load)
+        self.thrust = None           # jet engines (sim/engines.py): (F, M) body frame about the nominal CG, or None
 
 
 class RigidBody:
@@ -140,6 +142,13 @@ class RigidBody:
             Fg = Mg = np.zeros(3)
         Fb = Fa + Fg
         Mb = Ma + Mg
+        if ctx.thrust is not None:
+            # held over the step like the controls; None in an unpowered flight (same arithmetic as before)
+            Fb = Fb + ctx.thrust[0]
+            Mb = Mb + ctx.thrust[1]
+        if ctx.cg_off is not None:
+            # the forces are given about the nominal CG; the state is the actual one (sim/systems.py)
+            Mb = Mb - np.cross(ctx.cg_off, Fb)
         acc = (R @ Fb) / self.m
         acc[2] -= gravity(x[2])
         qw, qx, qy, qz = q

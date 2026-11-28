@@ -31,8 +31,9 @@ class GuidanceCommand:
     brakes: float = 0.0
     steer_deg: float = 0.0           # nose-wheel steering (rollout)
     beta_deg: float = 0.0
-    pitch_rate_dps: float | None = None   # derotation override on the main gear
+    pitch_rate_dps: float | None = None   # derotation override on the main gear (take-off: the rotation)
     info: str = ""
+    throttle: float | None = None    # jet engines 0 (idle) .. 1 (full), powered flights only (sim/gnc/powered.py)
 
 
 @dataclass

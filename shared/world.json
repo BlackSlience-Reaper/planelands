@@ -1,5 +1,13 @@
 {
   "_doc": "World definition shared by Python (sim/worldgen) and JS (web). World frame = ENU, metres, origin at runway centre (sea level). Three.js world = (E, U, -N).",
+  "site": "real",
+  "_site_doc": "terrain source: 'real' = public DEM + ESA WorldCover land cover around geo (worldgen/realsite.py; first build downloads ~95 MB into .cache/worldgen/, needs requirements-worldgen.txt), 'procedural' = noise world (worldgen/terrain.py). python -m worldgen.build --site ... overrides it for one build.",
+  "geo": {
+    "name": "KSC Shuttle Landing Facility",
+    "lat": 28.615,
+    "lon": -80.6945,
+    "_doc": "geodetic position of the runway centre (world origin). Real site: E/N are azimuthal equidistant metres around it on the local Gaussian sphere, grid north = true north at the origin; the runway heading below is true. Also used for the real-weather query."
+  },
   "planet_radius": 6371000.0,
   "sea_level": 0.0,
   "runway": {

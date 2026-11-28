@@ -43,7 +43,7 @@ PY_PACKAGES = ["numpy", "scipy", "cvxpy-base", "clarabel"]          # keep in sy
 CACHE = ROOT / ".cache" / "pyodide" / PYODIDE_VERSION
 
 BIG_DATA = ["terrain_height.f32", "terrain_landcover.u8", "cloud_weather.u8"]   # (cloud shape/detail: generated in the page)
-SMALL_DATA = ["world.json", "orbiter_geometry.json", "terrain_meta.json", "assets.json"]
+SMALL_DATA = ["world.json", "orbiter_geometry.json", "terrain_meta.json", "assets.json", "sites.json"]
 LAYOUT = 2              # bump when the generated index.html changes shape (it is part of <ver>)
 GZ_EXT = {".html", ".js", ".mjs", ".css", ".json", ".wasm", ".f32", ".plh", ".u8", ".glsl", ".svg", ".txt", ".zip"}
 
@@ -94,7 +94,8 @@ def bundle_files():
     for p in sorted((ROOT / "sim").rglob("*.py")):
         if "__pycache__" not in p.parts:
             out.append((p.relative_to(ROOT).as_posix(), p.read_bytes()))
-    for rel in ["server.py", "shared/world.json", "shared/orbiter_geometry.json",
+    # sites.json: the departure airports of the jet-ferry flights (Simulator._pw_airports)
+    for rel in ["server.py", "shared/world.json", "shared/orbiter_geometry.json", "shared/sites.json",
                 "sim/data/trim_tables.npz", "web/data/terrain_meta.json"]:
         out.append((rel, (ROOT / rel).read_bytes()))
     return out
@@ -179,7 +180,10 @@ def build(out: Path):
 
     # 1. big data, content-addressed
     files, sizes, enc = {}, {}, {}
-    for name in BIG_DATA:
+    # satellite ground imagery (worldgen/imagery.py --imagery) rides along when the site was built with it: the
+    # published terrain_meta.json names its files, and they are only 1.5-3 MB
+    img = json.loads((WEB / "data" / "terrain_meta.json").read_text()).get("imagery") or {}
+    for name in BIG_DATA + [lv["file"] for lv in img.get("levels", []) if (WEB / "data" / lv["file"]).exists()]:
         data = (WEB / "data" / name).read_bytes()
         sizes[name] = len(data)
         pub = name

@@ -6,7 +6,16 @@ import { decodeHeights, PLH1 } from './terrain_codec.js';
 // under content-hashed URLs - both immutable, so the HTTP cache may keep them. Dev: ./data/, revalidated.
 const PL = globalThis.PLANELANDS || {};
 const CACHE = PL.ver ? 'default' : 'no-cache';
-export const dataURL = (name) => PL.files?.[name] || (PL.data || './data/') + name;
+// The page is built for one landing site ("field", shared/sites.json), named by ?field= (else the
+// default one). The default site's files are in data/, every other site's terrain and world are in
+// data/sites/<id>/; the orbiter and the site list are shared. Set by loadAssets once sites.json
+// is in, before any per-site file is requested.
+const SITE_FILES = new Set(['world.json', 'terrain_meta.json', 'terrain_height.f32', 'terrain_landcover.u8', 'terrain_ground.u8', 'cloud_weather.u8',
+  'terrain_sat_near.webp', 'terrain_sat_mid.webp', 'terrain_sat_far.webp']);
+let siteBase = null;
+export const dataURL = (name) => PL.files?.[name] || (siteBase && SITE_FILES.has(name) ? siteBase : (PL.data || './data/')) + name;
+/** the field the page asks for in its URL (may be unknown or the default one) */
+export const urlField = () => new URLSearchParams(location.search).get('field') || '';
 
 async function fetchBin(url, onProgress, size = 0) {
   const res = await fetch(url, { cache: CACHE });
@@ -47,6 +56,13 @@ function cloudNoise() {
 }
 
 export async function loadAssets(progress = () => {}) {
+  // landing sites: a build without sites.json (the browser release) has the default site only
+  let sites = null;
+  try { sites = await fetchJSON(dataURL('sites.json')); } catch { sites = null; }
+  const ids = (sites?.sites || []).map((s) => s.id);
+  const fallback = sites?.default || 'ksc';
+  const field = ids.includes(urlField()) ? urlField() : fallback;
+  siteBase = sites && field !== sites.default ? `./data/sites/${field}/` : null;
   const [world, geometry, meta] = await Promise.all([
     fetchJSON(dataURL('world.json')),
     fetchJSON(dataURL('orbiter_geometry.json')),
@@ -58,6 +74,27 @@ export async function loadAssets(progress = () => {}) {
   if (PL.enc?.['terrain_height.f32'] === PLH1) hBytes = decodeHeights(hBytes);
   progress('地表覆盖', 0);
   const lcBytes = await fetchBin(dataURL('terrain_landcover.u8'), (f) => progress('地表覆盖', f), PL.sizes?.['terrain_landcover.u8']);
+  // desert ground layer (worldgen/realsite.py), only for sites that have one
+  const ground = meta.ground?.file ? await fetchBin(dataURL(meta.ground.file)) : null;
+  // satellite ground imagery (worldgen/imagery.py, built with --imagery): only when the site has it; a level
+  // that fails to load is left out and the land-cover shading takes its place
+  let imagery = null;
+  if (Array.isArray(meta.imagery?.levels)) {
+    progress('卫星影像', 0);
+    let done = 0;
+    const levels = await Promise.all(meta.imagery.levels.map(async (lv) => {
+      try {
+        const bytes = await fetchBin(dataURL(lv.file));
+        // straight from the file: no premultiplication or colour management (the texels are sRGB reflectance
+        // already premultiplied by their coverage)
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/webp' }), { premultiplyAlpha: 'none', colorSpaceConversion: 'none', imageOrientation: 'none' });
+        progress('卫星影像', ++done / meta.imagery.levels.length);
+        return { ...lv, bitmap };
+      } catch (e) { console.warn('imagery level', lv.file, e); return null; }
+    }));
+    imagery = { ...meta.imagery, levels: levels.filter(Boolean) };
+    if (!imagery.levels.length) imagery = null;
+  }
   progress('体积云噪声', 0);
   const [{ shape, detail }, weather] = await Promise.all([clouds, fetchBin(dataURL('cloud_weather.u8'))]);
   progress('体积云噪声', 1);
@@ -79,5 +116,6 @@ export async function loadAssets(progress = () => {}) {
   weatherTex.minFilter = THREE.LinearMipmapLinearFilter; weatherTex.magFilter = THREE.LinearFilter;
   weatherTex.generateMipmaps = true;
   weatherTex.needsUpdate = true;
-  return { world, geometry, meta, height, landcover: lcBytes, shapeTex, detailTex, weatherTex, weatherData: weather };
+  const site = (sites?.sites || []).find((s) => s.id === field) || { id: field, places: [] };
+  return { field, defaultField: sites?.default || field, sites: sites?.sites || [site], site, world, geometry, meta, height, landcover: lcBytes, ground, imagery, shapeTex, detailTex, weatherTex, weatherData: weather };
 }

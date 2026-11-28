@@ -217,8 +217,32 @@ void main(){
   gl_FragColor = vec4(vCol * a, 1.0);
 }`;
 
+/** a departure airport of the jet-ferry flights (sites.json "airports": centre lat / lon, TRUE heading of ends[1])
+ *  as a runway in the world frame: E / N on the terrain's projection (azimuthal equidistant on the local Gaussian
+ *  sphere, like worldgen) and the heading turned from true to grid north (they differ away from the origin) */
+export function airportRunway(ap, geo) {
+  const D = Math.PI / 180, a = 6378137, e2 = 0.00669437999014, s2 = Math.sin(geo.lat * D) ** 2;
+  const R = Math.sqrt(a * (1 - e2) / (1 - e2 * s2) ** 1.5 * a / Math.sqrt(1 - e2 * s2));
+  const en = (lat, lon) => {
+    const p0 = geo.lat * D, p = lat * D, dl = (lon - geo.lon) * D;
+    const c = Math.acos(Math.max(-1, Math.min(1, Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(dl))));
+    const k = c > 1e-9 ? c / Math.sin(c) : 1;
+    return [R * k * Math.cos(p) * Math.sin(dl), R * k * (Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(dl))];
+  };
+  const p = ap.lat * D, th = ap.heading_deg * D, dd = 1000 / 6371000;
+  const p2 = Math.asin(Math.sin(p) * Math.cos(dd) + Math.cos(p) * Math.sin(dd) * Math.cos(th));
+  const l2 = ap.lon * D + Math.atan2(Math.sin(th) * Math.sin(dd) * Math.cos(p), Math.cos(dd) - Math.sin(p) * Math.sin(p2));
+  const c0 = en(ap.lat, ap.lon), c1 = en(p2 / D, l2 / D);
+  const hd = ((Math.atan2(c1[0] - c0[0], c1[1] - c0[1]) / D) + 360) % 360;
+  return { center_en: c0, heading_deg: hd, length: ap.length, width: ap.width, elevation: ap.elev, ends: ap.ends,
+    overrun: 60, shoulder: 7.5, name: ap.name_zh || ap.id };
+}
+
 export class Airport {
-  constructor(world, U, terrain) {
+  /** opts.minimal: a departure airport of the jet-ferry flights - the runway (pavement, markings, numbers) and its
+   *  edge / centreline / threshold lights, nothing else */
+  constructor(world, U, terrain, opts = {}) {
+    this.minimal = !!opts.minimal;
     this.world = world;
     this.U = U;
     this.terrain = terrain;
@@ -230,13 +254,29 @@ export class Airport {
     this.dir = new THREE.Vector2(Math.sin(h), Math.cos(h));   // EN
     this.right = new THREE.Vector2(Math.cos(h), -Math.sin(h));
     this.elev = rw.elevation;
+    // taxiways, apron, buildings and their lights are laid out after the KSC Shuttle Landing Facility;
+    // another landing site (world.field, shared/sites.json) gets the runway, its lights and nothing that
+    // would stand in the wrong place
+    this.ksc = !world.field && !this.minimal;
     this.lightsTime = { value: 0 };
     this.lightsVis = { value: 0 };
+    this.departures = [];
     this._buildRunway();
-    this._buildTaxiways();
-    this._buildBuildings();
+    if (this.ksc) { this._buildTaxiways(); this._buildBuildings(); }
     this._buildLights();
-    this._buildTrees();
+    if (!this.minimal) this._buildTrees();
+  }
+
+  /** the site's departure airports (sites.json "airports"; geo: the world's origin) as light runways */
+  addDepartures(list, geo) {
+    if (!geo) return;
+    for (const ap of list || []) {
+      const a = new Airport({ runway: airportRunway(ap, geo), field: { id: ap.id } }, this.U, null, { minimal: true });
+      a.group.name = `airport-${ap.id}`;
+      this.group.add(a.group);
+      this.departures.push(a);
+    }
+    this.terrain?.setDepartures?.(this.departures.map((a) => a.rw));
   }
 
   /** runway frame (u along RWY33 direction, v right) + height -> three world (curved) */
@@ -307,7 +347,9 @@ if (uWet > 0.0){
 
   _buildRunway() {
     const rw = this.rw;
-    const L = rw.length, W = rw.width, O = rw.overrun, S = rw.shoulder;
+    // the paved overrun is drawn at most 1000 ft long: White Sands' 10,000 ft extensions are graded gypsum
+    // (the terrain there), not pavement; the simulator still counts them as runway (world.json overrun)
+    const L = rw.length, W = rw.width, O = Math.min(rw.overrun, 305), S = rw.shoulder;
     const geo = this._gridGeo(-L / 2 - O, L / 2 + O, -W / 2 - S, W / 2 + S, 20, (W + 2 * S) / 6, 0.0);
     const d33 = rw.ends[1], d15 = rw.ends[0];
     const mat = this._surfaceMaterial(RUNWAY_GLSL, 'runwaySurface', {
@@ -506,7 +548,7 @@ if (uWet > 0.0){
       add(-L / 2 + 1, v, 0.3, red, 0.25); add(L / 2 - 1, v, 0.3, red, 0.25);
     }
     // approach lighting (ALSF style) with sequenced flashers, both ends
-    for (const end of [-1, 1]) {
+    for (const end of (this.minimal ? [] : [-1, 1])) {
       const thr = end * L / 2;
       for (let d = 60; d <= 730; d += 30) {
         const u = thr + end * d;
@@ -517,7 +559,7 @@ if (uWet > 0.0){
     }
     // PAPI for a 3 deg glide path (left side) and the orbiter's 20 deg outer glide-slope PAPI (right side, at the
     // OGS aim point 1.5 km out: sim/gnc/geometry.py ApproachConfig gamma_ogs_deg / x_aim_ogs)
-    for (const end of [-1, 1]) {
+    for (const end of (this.minimal ? [] : [-1, 1])) {
       const thr = end * L / 2, inward = -end;
       const aim = new THREE.Vector2(-this.dir.x * inward, -this.dir.y * inward); // horizontal direction toward the approach (EN)
       const aimXZ = [aim.x, -aim.y];
@@ -526,10 +568,12 @@ if (uWet > 0.0){
       const ogs = [21.0, 20.3, 19.7, 19.0].map((a) => THREE.MathUtils.degToRad(a));
       ogs.forEach((a, i) => add(thr - inward * 1500, inward * (W / 2 + 60 + i * 9), 0.8, white, 1.4, 1, [aimXZ[0], aimXZ[1], a, 0]));
     }
-    // taxiway edge lights
-    for (let u = -L / 2 - 150; u <= L / 2 + 150; u += 60) for (const s of [-1, 1]) add(u, -190 + s * 12.5, 0.3, blue, 0.12);
-    // obstruction lights
-    add(120, -640, 50, red, 0.8); add(2900, -1300, 192, red, 1.2);
+    if (this.ksc) {
+      // taxiway edge lights
+      for (let u = -L / 2 - 150; u <= L / 2 + 150; u += 60) for (const s of [-1, 1]) add(u, -190 + s * 12.5, 0.3, blue, 0.12);
+      // obstruction lights
+      add(120, -640, 50, red, 0.8); add(2900, -1300, 192, red, 1.2);
+    }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute('aColor', new THREE.Float32BufferAttribute(colr, 3));
@@ -582,6 +626,14 @@ if (uWet > 0.0){
     const counts = [0, 0];
     const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
     const R = 7000;
+    // the scattered trees of the green world (base density) do not grow in the desert: there only the
+    // land cover's forest (the mountain woods) gets trees
+    // With satellite imagery on the ground (worldgen/imagery.py) the random scatter would stand in open marsh and on
+    // fields of the photograph: only the land cover's woods get trees, each where the photograph shows vegetation and
+    // in its colour (the procedural greens are several times brighter than a real canopy)
+    const sat = !!T.imagery;
+    const base = this.world.ground || sat ? 0 : 0.006;
+    const az = this.world.airport_flat_zone || {}, zA = az.half_along ?? 4300, zC = az.half_across ?? 1500;
     let tries = 0;
     let seed = 1234567;
     const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -595,18 +647,23 @@ if (uWet > 0.0){
       const lc = T.landcoverAt(e, n);
       const h = T.heightAt(e, n);
       if (lc[3] > 0.05 || h < 0.8) continue;
-      const dens = Math.pow(lc[0], 1.5) * 0.98 + 0.006 + lc[2] * 0.12;
+      const px = sat ? T.satAt(e, n) : null;
+      // vegetation: green above red, darker than sand, pavement and roofs
+      if (px && (px[1] < px[0] * 1.08 || px[0] + px[1] + px[2] > 0.3)) continue;
+      const dens = Math.pow(lc[0], 1.5) * 0.98 + base + lc[2] * 0.12;
       if (rnd() > dens) continue;
       const kind = rnd() < 0.55 ? 0 : 1;
       if (counts[kind] >= N) continue;
       const sc = 0.7 + rnd() * 0.75;
       const x = e, z = -n;
-      p.set(x, h - drop(x, z) - 0.3 * (Math.abs(u) < 4300 && Math.abs(v) < 1500 ? 1 : 0), z);
+      p.set(x, h - drop(x, z) - 0.3 * (Math.abs(u) < zA && Math.abs(v) < zC ? 1 : 0), z);
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rnd() * 6.28);
       s.set(sc, sc * (0.85 + rnd() * 0.4), sc);
       mtx.compose(p, q, s);
       meshes[kind].setMatrixAt(counts[kind], mtx);
-      c.setRGB(0.10 + rnd() * 0.05, 0.17 + rnd() * 0.08, 0.06 + rnd() * 0.04);
+      // from the photo: its pixel averages lit crowns and the shade between them, a lit crown is brighter
+      if (px) c.setRGB(px[0], px[1], px[2]).multiplyScalar(1.25 + rnd() * 0.45);
+      else c.setRGB(0.10 + rnd() * 0.05, 0.17 + rnd() * 0.08, 0.06 + rnd() * 0.04);
       if (kind === 0) c.multiplyScalar(0.7);
       meshes[kind].setColorAt(counts[kind], c);
       counts[kind]++;
@@ -618,5 +675,6 @@ if (uWet > 0.0){
   update(t, night) {
     this.lightsTime.value = t;
     this.lightsVis.value = night;
+    for (const a of this.departures) a.update(t, night);
   }
 }

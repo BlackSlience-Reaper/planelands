@@ -1,0 +1,136 @@
+{
+  "_doc": "Selectable Space Shuttle landing sites ('fields'). Each entry's \"world\" is deep-merged over shared/world.json (dicts merged key by key, everything else replaced) by worldgen.build.site_world(id); the default field keeps world.json as it is and its assets stay in web/data/, every other field is built into web/data/sites/<id>/ (python -m worldgen.build --field <id>). Runway conventions as in world.json: heading_deg is the TRUE heading of the landing direction ends[1], ends[0] is the reciprocal; geo lat/lon is the runway centre (world origin). Elevations are chosen to match the terrarium DEM along the runway so the flattened airport zone does not sit on a step.",
+  "_places_doc": "places: departure points of the flight-sim route picker (web/js/ui/flightsim.js), real places around the site, WGS84 lat/lon (projected onto the site's map like the terrain), all within ~95 km of the runway so they lie on the 204.8 km map. group: 近场 (near) / 远场 (far). Coordinates from Wikipedia / Wikidata. short_zh: the site's name in a route title.",
+  "_airports_doc": "airports: departure airports of the jet-ferry flights (flight-sim mode, sim/engines.py): real runways on the site's 204.8 km map, one runway each. lat/lon = runway centre (midpoint of the two threshold coordinates), heading_deg = TRUE heading of the direction of ends[1] (from the end coordinates, initial great-circle bearing), length / width in m, elev = mean of the two threshold elevations (m). Source: FAA data as listed on airnav.com/airport/<icao>. worldgen flattens each strip to its elevation.",
+  "default": "ksc",
+  "sites": [
+    {
+      "id": "ksc",
+      "name": "Kennedy Space Center - Shuttle Landing Facility",
+      "name_zh": "肯尼迪航天中心 航天飞机着陆场",
+      "short_zh": "肯尼迪",
+      "_doc": "the world.json site itself; no overrides",
+      "world": {},
+      "places": [
+        {"id": "pad39a", "group": "近场", "name_zh": "39A 发射台", "lat": 28.6083, "lon": -80.6041, "desc_zh": "阿波罗和航天飞机的发射台，就在跑道东面：从场上空盘旋下降。"},
+        {"id": "titusville", "group": "近场", "name_zh": "泰特斯维尔", "lat": 28.6122, "lon": -80.8076, "desc_zh": "印第安河对岸的小城，看发射的人都聚在这里。"},
+        {"id": "cape", "group": "近场", "name_zh": "卡纳维拉尔角", "lat": 28.4603, "lon": -80.5436, "desc_zh": "海角尖端的灯塔和空军发射场。"},
+        {"id": "cocoa", "group": "近场", "name_zh": "可可比奇", "lat": 28.3200, "lon": -80.6076, "desc_zh": "南面的海滨小城，沿堰洲岛向北飞回去。"},
+        {"id": "nsb", "group": "远场", "name_zh": "新士麦那海滩", "lat": 29.0258, "lon": -80.9270, "desc_zh": "从北面沿海岸和蚊子潟湖南下。"},
+        {"id": "melbourne", "group": "远场", "name_zh": "墨尔本", "lat": 28.1028, "lon": -80.6453, "desc_zh": "南面 57 km 的墨尔本机场上空，沿印第安河北上。"},
+        {"id": "sanford", "group": "远场", "name_zh": "桑福德", "lat": 28.7776, "lon": -81.2375, "desc_zh": "圣约翰斯河上游、门罗湖边的桑福德机场上空。"},
+        {"id": "mco", "group": "远场", "name_zh": "奥兰多国际机场", "lat": 28.4312, "lon": -81.3081, "desc_zh": "从西南面的奥兰多国际机场上空横穿内陆湿地。"},
+        {"id": "orlando", "group": "远场", "name_zh": "奥兰多", "lat": 28.5384, "lon": -81.3789, "desc_zh": "航天飞机返场时自西向东横穿佛罗里达半岛，奥兰多常能听到它的两声音爆。"},
+        {"id": "atlantic", "group": "远场", "name_zh": "大西洋上空", "lat": 28.75, "lon": -80.05, "desc_zh": "卡纳维拉尔以东 60 多公里的海上：朝海岸线飞回来。"},
+        {"id": "daytona", "group": "远场", "name_zh": "代托纳海滩", "lat": 29.2108, "lon": -81.0228, "desc_zh": "沿海岸南下，几乎正对 15 号跑道的延长线。"},
+        {"id": "kissimmee", "group": "远场", "name_zh": "基西米", "lat": 28.2920, "lon": -81.4076, "desc_zh": "最远的一条：从托霍皮卡利加湖边出发，超音速横穿半岛。"}
+      ],
+      "airports": [
+        {"id": "mco", "icao": "KMCO", "name_zh": "奥兰多国际机场", "desc_zh": "西南 60 km 的大型国际机场，3.7 km 的南北向跑道：横穿内陆湿地飞向海岸。", "lat": 28.431826, "lon": -81.32213, "heading_deg": 359.46, "length": 3659, "width": 61.0, "elev": 27.9, "ends": ["18L", "36R"]},
+        {"id": "sfb", "icao": "KSFB", "name_zh": "奥兰多桑福德机场", "desc_zh": "西北面门罗湖边，3.4 km 的东西向跑道。", "lat": 28.781762, "lon": -81.238783, "heading_deg": 269.89, "length": 3353, "width": 45.7, "elev": 12.5, "ends": ["09L", "27R"]},
+        {"id": "dab", "icao": "KDAB", "name_zh": "代托纳比奇国际机场", "desc_zh": "北面海边，3.2 km 跑道：沿海岸南下。", "lat": 29.178601, "lon": -81.062852, "heading_deg": 245.1, "length": 3200, "width": 45.7, "elev": 9.3, "ends": ["07L", "25R"]},
+        {"id": "mlb", "icao": "KMLB", "name_zh": "墨尔本国际机场", "desc_zh": "南面 57 km，3.1 km 跑道：沿印第安河北上。", "lat": 28.102042, "lon": -80.645372, "heading_deg": 266.86, "length": 3103, "width": 45.7, "elev": 8.1, "ends": ["09R", "27L"]},
+        {"id": "xmr", "icao": "KXMR", "name_zh": "卡纳维拉尔角滑橇跑道", "desc_zh": "空军发射场里的 3 km 跑道，离着陆场只有 20 km：要先飞出去爬高再回来。", "lat": 28.467588, "lon": -80.566618, "heading_deg": 307.93, "length": 3048, "width": 61.0, "elev": 2.9, "ends": ["13", "31"]}
+      ]
+    },
+    {
+      "id": "edw",
+      "name": "Edwards Air Force Base - Runway 04/22",
+      "name_zh": "爱德华兹空军基地 04/22 跑道",
+      "short_zh": "爱德华兹",
+      "_doc": "Main concrete runway, 04/22 in the Shuttle era, renumbered 05R/23L. Centre and true heading from the FAA runway-end coordinates (AirNav KEDW: 05R 34-53.673588N 117-54.300718W 2302.8 ft, 23L 34-54.977463N 117-51.745132W 2281.9 ft; OpenStreetMap agrees within 3 m / 0.03 deg). 15,024 x 300 ft. The runway falls 6.4 m from the SW (04) to the NE (22) end; the elevation is the DEM mean along the runway. Rogers Dry Lake (lakebed runways) begins ~0.6 km beyond the 22 end.",
+      "world": {
+        "geo": {"name": "Edwards AFB main runway", "lat": 34.905425, "lon": -117.883715},
+        "runway": {
+          "name": "EDW",
+          "elevation": 698.7,
+          "heading_deg": 238.12,
+          "_heading_doc": "true heading of the RWY 22 landing direction (pointing SW, today's 23L). RWY 04 (today 05R) is the reciprocal (58.12 deg).",
+          "length": 4579.0,
+          "width": 91.44,
+          "overrun": 305.0,
+          "ends": ["04", "22"]
+        },
+        "landcover": {"shrub_as_forest": 0.1, "_doc": "Mojave creosote scrub is sparse and knee-high, not thin forest"},
+        "ground": {
+          "_doc": "desert ground palette (linear albedo) of web/js/render/terrain.js; its presence also makes worldgen write the bare / crust ground layer (terrain_ground.u8). soil: bare ground, scrub: dry grass and desert scrub (WorldCover grass / shrub, painted green elsewhere), crust: dry lakebeds",
+          "soil": [0.25, 0.20, 0.14],
+          "scrub": [0.15, 0.135, 0.085],
+          "crust": [0.50, 0.47, 0.41]
+        }
+      },
+      "places": [
+        {"id": "rogers", "group": "近场", "name_zh": "罗杰斯干湖", "lat": 34.92194, "lon": -117.8275, "desc_zh": "跑道东北的天然干湖床：1981 年 STS-1 哥伦比亚号就落在这片湖床上。"},
+        {"id": "boron", "group": "近场", "name_zh": "博朗硼砂矿", "lat": 35.0429, "lon": -117.679, "desc_zh": "加州最大的露天矿，挖的是硼砂：东北面沙漠里的一个大白坑。"},
+        {"id": "rosamond", "group": "近场", "name_zh": "罗莎蒙德", "lat": 34.86417, "lon": -118.16333, "desc_zh": "跑道西面的小镇，东边就是罗莎蒙德干湖。"},
+        {"id": "mojave", "group": "近场", "name_zh": "莫哈韦航空航天港", "lat": 35.0594, "lon": -118.152, "desc_zh": "SpaceShipOne 从这里飞上太空，跑道边停满封存的客机。"},
+        {"id": "calcity", "group": "近场", "name_zh": "加利福尼亚城", "lat": 35.12583, "lon": -117.98583, "desc_zh": "北面沙漠里规划得过大的城市：街道修了一大片，房子没盖起来。"},
+        {"id": "plant42", "group": "近场", "name_zh": "帕姆代尔 42 号工厂", "lat": 34.62939, "lon": -118.08455, "desc_zh": "航天飞机轨道器在这里总装出厂，再沿公路拖到爱德华兹。"},
+        {"id": "tehachapi", "group": "远场", "name_zh": "特哈查比山口风电场", "lat": 35.1022, "lon": -118.283, "desc_zh": "山口上几千台风机：从西北面翻过特哈查比山飞来。"},
+        {"id": "chinalake", "group": "远场", "name_zh": "中国湖", "lat": 35.68556, "lon": -117.69194, "desc_zh": "里奇克莱斯特旁的海军武器试验场：从北面 88 km 的沙漠飞回来。"},
+        {"id": "barstow", "group": "远场", "name_zh": "巴斯托", "lat": 34.9, "lon": -117.01667, "desc_zh": "66 号公路上的铁路小城，从正东面 80 km 飞回来。"},
+        {"id": "victorville", "group": "远场", "name_zh": "维克托维尔", "lat": 34.53611, "lon": -117.29111, "desc_zh": "东南面，旧乔治空军基地如今停满退役的客机。"},
+        {"id": "santaclarita", "group": "远场", "name_zh": "圣克拉丽塔", "lat": 34.39166, "lon": -118.54259, "desc_zh": "洛杉矶北郊：从西南面经山口进入羚羊谷。"},
+        {"id": "jpl", "group": "远场", "name_zh": "喷气推进实验室", "lat": 34.2, "lon": -118.17167, "desc_zh": "帕萨迪纳的山脚下：要先越过 1800 多米高的圣加布里埃尔山。"}
+      ],
+      "airports": [
+        {"id": "pmd", "icao": "KPMD", "name_zh": "帕姆代尔 42 号工厂", "desc_zh": "航天飞机轨道器的总装厂就在这里，3.7 km 跑道，海拔 768 m。", "lat": 34.63168, "lon": -118.093163, "heading_deg": 266.16, "length": 3658, "width": 61.0, "elev": 767.9, "ends": ["07", "25"]},
+        {"id": "mhv", "icao": "KMHV", "name_zh": "莫哈韦航空航天港", "desc_zh": "西北面的民用航天港，3.8 km 跑道，海拔 835 m。", "lat": 35.056973, "lon": -118.145698, "heading_deg": 315.27, "length": 3811, "width": 61.0, "elev": 835.4, "ends": ["12", "30"]},
+        {"id": "vcv", "icao": "KVCV", "name_zh": "维克托维尔", "desc_zh": "东南面的南加州物流机场（原乔治空军基地），4 km 跑道。", "lat": 34.598235, "lon": -117.386549, "heading_deg": 359.52, "length": 3978, "width": 45.7, "elev": 869.7, "ends": ["17", "35"]},
+        {"id": "nid", "icao": "KNID", "name_zh": "中国湖海军航空站", "desc_zh": "北面 86 km 的海军武器试验场，3.4 km 跑道：越过群山南下。", "lat": 35.68323, "lon": -117.700369, "heading_deg": 270.76, "length": 3414, "width": 61.0, "elev": 688.9, "ends": ["08", "26"]}
+      ]
+    },
+    {
+      "id": "wssh",
+      "name": "White Sands Space Harbor - Runway 17/35",
+      "name_zh": "白沙航天港 17/35 跑道",
+      "short_zh": "白沙",
+      "_doc": "Northrup Strip, gypsum lakebed runway 17/35 (STS-3 landed on RWY 17, 30 Mar 1982). 15,000 ft x 300 ft usable runway with 10,000 ft extensions at both ends (35,000 ft strip; NASA HAER NM-28-A, Wikipedia). True heading from the OpenStreetMap runway way (S end 32.8932133 -106.4274744, N end 32.992231 -106.4125613). Centre = intersection of runways 17/35 and 05/23 in OpenStreetMap, which matches the NASA HAER 'center of runways' 32.944408 -106.41993 within 50 m. Elevation: published 3,913 ft (1,193 m); the value used is the DEM mean along the runway.",
+      "world": {
+        "geo": {"name": "White Sands Space Harbor", "lat": 32.94396, "lon": -106.41983},
+        "runway": {
+          "name": "WSSH",
+          "elevation": 1191.8,
+          "heading_deg": 187.21,
+          "_heading_doc": "true heading of the RWY 17 landing direction (pointing S). RWY 35 is the reciprocal (7.21 deg).",
+          "length": 4572.0,
+          "width": 91.44,
+          "overrun": 3048.0,
+          "_overrun_doc": "the 10,000 ft graded gypsum extensions at each end",
+          "ends": ["35", "17"]
+        },
+        "airport_flat_zone": {
+          "half_along": 5500.0,
+          "half_across": 1500.0,
+          "blend": 1500.0
+        },
+        "landcover": {"shrub_as_forest": 0.1, "_doc": "Chihuahuan desert scrub is sparse and knee-high, not thin forest"},
+        "ground": {
+          "_doc": "as for edw; crust: the gypsum of Alkali Flat, Lake Lucero and the dune field. crust_basin: bare ground below h (m) within radius (m) of center_en is gypsum too - the dune field and Alkali Flat (about 32.65-33.0 N, 106.5-106.2 W; floor ~1190-1220 m)",
+          "crust_basin": {"h": 1225.0, "center_en": [7000.0, -13000.0], "radius": 22000.0},
+          "soil": [0.27, 0.21, 0.15],
+          "scrub": [0.15, 0.13, 0.085],
+          "crust": [0.64, 0.63, 0.59]
+        }
+      },
+      "places": [
+        {"id": "dunes", "group": "近场", "name_zh": "白沙国家公园", "lat": 32.77917, "lon": -106.17194, "desc_zh": "世界最大的石膏沙丘，雪白一片，从东南面飞过来。"},
+        {"id": "lucero", "group": "近场", "name_zh": "卢塞罗湖", "lat": 32.706, "lon": -106.438, "desc_zh": "石膏沙的源头：干湖底析出的晶体被风吹成了沙丘。"},
+        {"id": "holloman", "group": "近场", "name_zh": "霍洛曼空军基地", "lat": 32.8525, "lon": -106.106, "desc_zh": "盆地东侧的空军基地，有世界上最快的火箭雪橇试验轨道。"},
+        {"id": "alamogordo", "group": "近场", "name_zh": "阿拉莫戈多", "lat": 32.85611, "lon": -105.97444, "desc_zh": "萨克拉门托山脚下的小城，新墨西哥太空历史博物馆就在山坡上。"},
+        {"id": "tularosa", "group": "近场", "name_zh": "图拉罗萨", "lat": 33.07528, "lon": -106.0175, "desc_zh": "盆地因它得名：山脚下的老村子和开心果园。"},
+        {"id": "salinas", "group": "近场", "name_zh": "萨利纳斯峰", "lat": 33.29806, "lon": -106.53194, "desc_zh": "圣安德烈斯山的最高峰，海拔约 2730 m：从山那边翻过来。"},
+        {"id": "cloudcroft", "group": "远场", "name_zh": "克劳德克罗夫特", "lat": 32.95306, "lon": -105.7325, "desc_zh": "萨克拉门托山上海拔 2600 多米的林间小镇，在正东 64 km。"},
+        {"id": "threerivers", "group": "远场", "name_zh": "三河岩画", "lat": 33.3469, "lon": -106.012, "desc_zh": "两万多幅古代岩画刻在黑色的玄武岩山脊上。"},
+        {"id": "carrizozo", "group": "远场", "name_zh": "卡里索索熔岩流", "lat": 33.7028, "lon": -105.938, "desc_zh": "盆地北端一条长约 70 km 的黑色熔岩流，从最远的东北角飞来。"},
+        {"id": "trinity", "group": "远场", "name_zh": "三位一体核试验场", "lat": 33.6772, "lon": -106.4753, "desc_zh": "1945 年第一颗原子弹在这里爆炸：从靶场北端一路南下。"},
+        {"id": "tandc", "group": "远场", "name_zh": "真相或后果镇", "lat": 33.13528, "lon": -107.25278, "desc_zh": "为一档电台节目改了名的温泉小镇，在西面 80 km 的格兰德河谷。"},
+        {"id": "organ", "group": "远场", "name_zh": "管风琴山", "lat": 32.42592, "lon": -106.60199, "desc_zh": "尖峰排成一列像风琴管，从南面的圣奥古斯丁山口飞进盆地。"},
+        {"id": "lascruces", "group": "远场", "name_zh": "拉斯克鲁塞斯", "lat": 32.30972, "lon": -106.77861, "desc_zh": "格兰德河谷里的大学城，在西南 76 km，要翻过管风琴山。"}
+      ],
+      "airports": [
+        {"id": "hmn", "icao": "KHMN", "name_zh": "霍洛曼空军基地", "desc_zh": "东面 30 km、海拔 1240 m 的空军基地，3.9 km 跑道：高原起飞，滑跑很长。", "lat": 32.849469, "lon": -106.103975, "heading_deg": 259.41, "length": 3939, "width": 45.7, "elev": 1241.1, "ends": ["07", "25"]}
+      ]
+    }
+  ]
+}

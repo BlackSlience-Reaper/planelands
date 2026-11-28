@@ -141,9 +141,21 @@ class Geometry:
     element_slices: dict = field(default_factory=dict)  # how aero arrays map onto `elements`
 
 
-def build_geometry(path: str = GEOM_PATH) -> Geometry:
+def load_world(field: str | None = None) -> dict:
+    """world.json, or the world of another landing site ("field", shared/sites.json): world.json with
+    that site's overrides merged in and its map files pointing at web/data/sites/<id>/.  The merge
+    lives in worldgen.build so the simulator and the asset build can never disagree about a site;
+    it is imported only for a field, which keeps the default path free of the worldgen package
+    (the browser build bundles sim/ alone)."""
+    if field is None:
+        return load_json(WORLD_PATH)
+    from worldgen.build import site_world
+    return site_world(field)
+
+
+def build_geometry(path: str = GEOM_PATH, field: str | None = None) -> Geometry:
     g = load_json(path)
-    world = load_json(WORLD_PATH)
+    world = load_world(field)
     ref = g["reference"]
     ms = g["mass"]
     J = np.array([[ms["Ixx"], 0.0, -ms["Ixz"]],

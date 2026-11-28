@@ -148,15 +148,18 @@ const mM = (A, B) => A.map((r) => [0, 1, 2].map((j) => r[0] * B[0][j] + r[1] * B
 const euler = (C) => ({ th: Math.asin(clamp(-C[0][2], -1, 1)), phi: Math.atan2(C[1][2], C[2][2]), psi: Math.atan2(C[0][1], C[0][0]) });
 
 // ------------------------------------------------------------------ geometry from the shared world
+// The runway's two ends as world.json names them: ends[1] lands along heading_deg (KSC '33'), ends[0] the other
+// way (KSC '15'). thr33 / thr15 below are the thresholds of those two directions, whatever the site calls them.
 function runwayInfo(rw, gnc, pos) {
   const h = rw.heading_deg * D2R, L = rw.length, c = rw.center_en || [0, 0];
   const u = [Math.sin(h), Math.cos(h)];
+  const fwd = String(rw.ends?.[1] ?? '33'), rev = String(rw.ends?.[0] ?? '15');
   const thr33 = [c[0] - u[0] * L / 2, c[1] - u[1] * L / 2], thr15 = [c[0] + u[0] * L / 2, c[1] + u[1] * L / 2];
   let end = gnc && gnc.rwy ? String(gnc.rwy) : null;
-  if (!end && pos) end = Math.hypot(pos[0] - thr33[0], pos[1] - thr33[1]) < Math.hypot(pos[0] - thr15[0], pos[1] - thr15[1]) ? '33' : '15';
-  end = end || '33';
-  const is33 = end === '33';
-  return { end, other: is33 ? '15' : '33', thr: is33 ? thr33 : thr15, far: is33 ? thr15 : thr33, crs: is33 ? rw.heading_deg : wrap360(rw.heading_deg + 180), thr33, thr15, L, u, c, name: rw.name || '' };
+  if (!end && pos) end = Math.hypot(pos[0] - thr33[0], pos[1] - thr33[1]) < Math.hypot(pos[0] - thr15[0], pos[1] - thr15[1]) ? fwd : rev;
+  end = end || fwd;
+  const isFwd = end !== rev;
+  return { end, other: isFwd ? rev : fwd, isFwd, fwd, rev, thr: isFwd ? thr33 : thr15, far: isFwd ? thr15 : thr33, crs: isFwd ? rw.heading_deg : wrap360(rw.heading_deg + 180), thr33, thr15, L, u, c, name: rw.name || '', elev: rw.elevation || 0 };
 }
 /** tangency point on the HAC for a vehicle at p (dir +1: right turn, circle on the right) */
 function hacTangent(p, hac) {
@@ -334,8 +337,9 @@ function drawPFD(g, w, d) {
   // not an airspeed, so STALL and OVERSPEED are independent and can be on together
   const wn = valid && st.warn && st.warn.valid ? st.warn : null;
   // ---------------- header
-  T(g, `Pitch: ${auto ? 'Auto' : 'CSS'}`, 8, 17, 13);
-  T(g, `R/Y: ${auto ? 'Auto' : 'CSS'}`, 8, 33, 13);
+  // per-channel autopilot (sim axis switches, consulted in MANUAL): a channel can stay on Auto while the pilot flies
+  T(g, `Pitch: ${auto || st?.axis?.pitch === 'AUTO' ? 'Auto' : 'CSS'}`, 8, 17, 13);
+  T(g, `R/Y: ${auto || st?.axis?.roll === 'AUTO' ? 'Auto' : 'CSS'}`, 8, 33, 13);
   T(g, 'MM: 305', 504, 17, 13, COL.white, 'right');
   T(g, `ATT: ${['Inrtl', 'LVLH', 'Ref'][w.st.sw.att]}`, 504, 33, 13, COL.white, 'right');
   const [m1, m2] = guidMode(gnc);
@@ -403,7 +407,9 @@ function drawPFD(g, w, d) {
   // error needles (magenta) from the guidance commands
   if (valid && st.cmd) {
     g.save(); g.beginPath(); g.arc(cx, cy, r - 1, 0, Math.PI * 2); g.clip();
-    const er = wrap180((st.cmd.bank ?? 0) - (a.bank ?? 0)), ep = (st.cmd.alpha ?? a.alpha) - a.alpha, ey = -(a.beta ?? 0);
+    // CSS (manual): the needles are the flight director - the guidance command, not the pilot's own
+    const gc = !auto && st.fd ? st.fd : st.cmd;
+    const er = wrap180((gc.bank ?? 0) - (a.bank ?? 0)), ep = (gc.alpha ?? a.alpha) - a.alpha, ey = -(a.beta ?? 0);
     const k = r * 0.6;
     const nx = cx + clamp(er / fsE.r, -1, 1) * k, ny = cy - clamp(ep / fsE.p, -1, 1) * k, yx = cx + clamp(ey / fsE.y, -1, 1) * k;
     const needle = (x0, y0, x1, y1) => { g.lineCap = 'round'; g.strokeStyle = '#000'; g.lineWidth = 4.5; line(g, x0, y0, x1, y1); g.strokeStyle = COL.mag; g.lineWidth = 2.6; line(g, x0, y0, x1, y1); };
@@ -495,7 +501,7 @@ function drawPFD(g, w, d) {
     const hac = d.plan && d.plan.hac;
     if (hac && !isAL(gnc)) rows.push(['HAC-C', `${(Math.max(0, Math.hypot(p[0] - hac.center[0], p[1] - hac.center[1])) * NM).toFixed(1)}`]);
     if (gnc && fin(gnc.range_to_go) && gnc.range_to_go > 0) rows.push(['R-T-G', `${(gnc.range_to_go * NM).toFixed(1)}`]);
-    const cross = rw.end === '33' ? st.rwy?.cross : -(st.rwy?.cross ?? 0);
+    const cross = rw.isFwd ? st.rwy?.cross : -(st.rwy?.cross ?? 0);
     if (fin(cross)) rows.push(['Xtrk', `${Math.abs(cross * FT / 1000).toFixed(2)}${cross >= 0 ? 'R' : 'L'}`]);
     if (gnc && fin(gnc.energy_err)) rows.push(['ΔE', `${gnc.energy_err >= 0 ? '+' : ''}${Math.round(gnc.energy_err * FT)}`]);
     if (gnc && fin(gnc.time_to_go) && gnc.time_to_go > 0) rows.push(['TTG', mmss(gnc.time_to_go)]);
@@ -767,7 +773,7 @@ function drawHSI(g, w, d, cx, cy, r, rw, valid) {
   if (!valid) { offFlag(g, cx, cy); return; }
   // course pointer + deviation bar
   const p = st.pos;
-  let crs = rw.crs, dev = rw.end === '33' ? (st.rwy?.cross ?? 0) : -(st.rwy?.cross ?? 0);
+  let crs = rw.crs, dev = rw.isFwd ? (st.rwy?.cross ?? 0) : -(st.rwy?.cross ?? 0);
   const hac = d.plan && d.plan.hac;
   const onHac = gnc && /HAC|PRF/.test(gnc.sub || '') && !isAL(gnc) && hac;
   if (onHac && (gnc.sub || '') === 'HAC') {
@@ -885,7 +891,7 @@ function hsNav(D, prev) {
   const exit = hac ? hacExit(hac, rw) : null;
   const wp1 = hac && !al && !onHac && !prf ? hacTangent(pos, hac) : null;
   // touchdown point (WP2): 1000 ft past the threshold
-  const sg = rw.end === '33' ? 1 : -1, td = [rw.thr[0] + sg * rw.u[0] * 1000 / FT, rw.thr[1] + sg * rw.u[1] * 1000 / FT];
+  const sg = rw.isFwd ? 1 : -1, td = [rw.thr[0] + sg * rw.u[0] * 1000 / FT, rw.thr[1] + sg * rw.u[1] * 1000 / FT];
   const trk = a.track ?? a.psi, gs = Math.hypot(st.vel[0], st.vel[1]);
   // range to the touchdown point via the HAC: remaining plan + approach, else straight / tangent + arc + final
   let rngTd = NaN;
@@ -900,7 +906,7 @@ function hsNav(D, prev) {
   }
   // lateral deviation for the top scale: before the HAC time to intercept; on the HAC radial error;
   // prefinal and A/L runway crosstrack (ft, + right of the course)
-  const dyRw = (rw.end === '33' ? 1 : -1) * (st.rwy?.cross ?? NaN) * FT;
+  const dyRw = (rw.isFwd ? 1 : -1) * (st.rwy?.cross ?? NaN) * FT;
   let top = null;
   if (!gnd) {
     if (wp1) top = { mode: 'THAC', t: Math.hypot(wp1[0] - pos[0], wp1[1] - pos[1]) / Math.max(gs, 30), right: hac.dir > 0 };
@@ -1009,7 +1015,7 @@ function drawHSIT(g, w, d) {
       const ux = (B[0] - A[0]) / Lp, uy = (B[1] - A[1]) / Lp, hw = Math.max(1.5, 91 * NM * ppn / 2);
       g.fillStyle = '#000'; g.strokeStyle = HC.dat; g.lineWidth = 1.2;
       g.beginPath(); g.moveTo(A[0] - uy * hw, A[1] + ux * hw); g.lineTo(B[0] - uy * hw, B[1] + ux * hw); g.lineTo(B[0] + uy * hw, B[1] - ux * hw); g.lineTo(A[0] + uy * hw, A[1] - ux * hw); g.closePath(); g.fill(); g.stroke();
-      const sg = rw.end === '33' ? -1 : 1, T0 = S(...rw.thr), ext = 10;
+      const sg = rw.isFwd ? -1 : 1, T0 = S(...rw.thr), ext = 10;
       const E = S(rw.thr[0] + sg * rw.u[0] * ext / NM, rw.thr[1] + sg * rw.u[1] * ext / NM);
       const el = Math.hypot(E[0] - T0[0], E[1] - T0[1]) || 1, ex = (E[0] - T0[0]) / el, ey = (E[1] - T0[1]) / el;
       g.strokeStyle = HC.lbl; g.lineWidth = 1; g.setLineDash([7, 5]); line(g, T0[0], T0[1], E[0], E[1]); g.setLineDash([]);
@@ -1342,17 +1348,17 @@ function drawHorizSit(g, w, d) {
   dpsHeader(scr, d, w, '050', 'HORIZ SIT');
   const rw = runwayInfo(d.runway, gnc, valid ? st.pos : null);
   scr.put(2, 1, `LAND SITE   1  ${rw.name}`);
-  scr.put(3, 1, ` PRI RW ${rw.end === '33' ? '33*' : '33 '}   SEC RW ${rw.end === '15' ? '15*' : '15 '}`);
+  scr.put(3, 1, ` PRI RW ${rw.fwd}${rw.isFwd ? '*' : ' '}   SEC RW ${rw.rev}${rw.isFwd ? ' ' : '*'}`);
   scr.put(2, 34, 'G&N    HSI');
   scr.put(3, 34, ` ${d.link === 'online' ? 'AUTO' : d.link === 'local' ? 'PREV' : 'NONE'}   ${isAL(gnc) ? 'APPR' : 'TAEM'}`);
   const hac = d.plan && d.plan.hac;
   scr.put(4, 1, `TAEM TGT  6 OVHD*  7 STRT    HAC ${hac ? (hac.dir > 0 ? 'R' : 'L') : '-'}`);
   scr.put(5, 1, ` HAC RAD ${hac ? fx(hac.radius * FT / 1000, 5, 1) : '    -'} K  CNTR ${hac && valid ? fx(Math.hypot(st.pos[0] - hac.center[0], st.pos[1] - hac.center[1]) * NM, 5, 1) : '    -'} NM`);
   if (valid) {
-    const along = rw.end === '33' ? st.rwy.along + rw.L / 2 : rw.L / 2 - st.rwy.along;
-    const cross = rw.end === '33' ? st.rwy.cross : -st.rwy.cross;
+    const along = rw.isFwd ? st.rwy.along + rw.L / 2 : rw.L / 2 - st.rwy.along;
+    const cross = rw.isFwd ? st.rwy.cross : -st.rwy.cross;
     scr.put(7, 1, 'NAV   X        Y        Z      (RWY, KFT)');
-    scr.put(8, 1, `   ${fx(along * FT / 1000, 7, 2, true)}  ${fx(cross * FT / 1000, 7, 2, true)}  ${fx(a.alt * FT / 1000, 7, 2)}`);
+    scr.put(8, 1, `   ${fx(along * FT / 1000, 7, 2, true)}  ${fx(cross * FT / 1000, 7, 2, true)}  ${fx((a.alt - rw.elev) * FT / 1000, 7, 2)}`);
     const gs = Math.hypot(st.vel[0], st.vel[1]);
     scr.put(9, 1, `   VG ${fx(gs * FT, 6)}  ḢDOT ${fx(a.vs * FT, 6, 0, true)}  HDG ${pad(Math.round(wrap360(a.psi)) % 360, 3)}`);
     const dthr = Math.hypot(st.pos[0] - rw.thr[0], st.pos[1] - rw.thr[1]);
@@ -1378,7 +1384,7 @@ function drawHorizSit(g, w, d) {
   g.strokeStyle = COL.dps; g.lineWidth = 3;
   { const A = S(...rw.thr33), B = S(...rw.thr15); line(g, A[0], A[1], B[0], B[1]); }
   g.lineWidth = 1; g.setLineDash([3, 4]);
-  { const A = S(rw.thr[0] - (rw.end === '33' ? 1 : -1) * rw.u[0] * 10 / NM, rw.thr[1] - (rw.end === '33' ? 1 : -1) * rw.u[1] * 10 / NM), B = S(...rw.thr); line(g, A[0], A[1], B[0], B[1]); }
+  { const A = S(rw.thr[0] - (rw.isFwd ? 1 : -1) * rw.u[0] * 10 / NM, rw.thr[1] - (rw.isFwd ? 1 : -1) * rw.u[1] * 10 / NM), B = S(...rw.thr); line(g, A[0], A[1], B[0], B[1]); }
   g.setLineDash([]);
   if (hac) { const [hx, hy] = S(...hac.center); g.beginPath(); g.arc(hx, hy, hac.radius * NM * ppn, 0, Math.PI * 2); g.stroke(); }
   if (valid) {

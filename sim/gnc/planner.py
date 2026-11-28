@@ -10,6 +10,7 @@ import multiprocessing as mp
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -23,14 +24,14 @@ _CTX = None
 
 
 class _Ctx:
-    def __init__(self, tables=None, mass=None, S=None, world=None, terrain=None):
+    def __init__(self, tables=None, mass=None, S=None, world=None, terrain=None, field=None):
         if tables is None:
             from ..aero import AeroModel
             from ..geometry import build_geometry
             from ..reduced_model import TrimTables
             from ..terrain import Terrain
             from ..trim import load_or_build_trim_tables
-            geo = build_geometry()
+            geo = build_geometry(field=field)
             tables = TrimTables(load_or_build_trim_tables(AeroModel(geo), verbose=False))
             mass, S, world = geo.mass, geo.S, geo.world
             terrain = Terrain(world, verbose=False)
@@ -41,10 +42,12 @@ class _Ctx:
         self.solver = ScpSolver(self.model, self.tfield)
 
 
-def init_worker():
+def init_worker(field=None):
+    """field: landing site of the worker's planning context (None = world.json).  A worker serves one
+    Simulator, so one site for its lifetime."""
     global _CTX
     if _CTX is None:
-        _CTX = _Ctx()
+        _CTX = _Ctx(field=field)
 
 
 def set_context(ctx: _Ctx):
@@ -119,6 +122,11 @@ def plan(req: dict) -> dict:
     t_start = time.perf_counter()
     init_worker()
     ctx = _CTX
+    only = req.get("only")
+    if only in ctx.ends:
+        # the destination runway was chosen by the pilot: every selection below (first plan, re-selection,
+        # final-approach capture) sees this one end, so a re-plan can never switch to the other
+        ctx = SimpleNamespace(**{**vars(ctx), "ends": {only: ctx.ends[only]}})
     pm = ctx.model
     pm.set_wind(*req.get("wind", (0.0, 0.0)))
     x0 = np.asarray(req["x0"], float)
@@ -446,9 +454,10 @@ def plan_pickled(data):
 class AsyncPlanner:
     mode = "async"
 
-    def __init__(self):
+    def __init__(self, field=None):
         mpc_ctx = mp.get_context("spawn")
-        self.ex = ProcessPoolExecutor(max_workers=1, mp_context=mpc_ctx, initializer=init_worker)
+        self.ex = ProcessPoolExecutor(max_workers=1, mp_context=mpc_ctx, initializer=init_worker,
+                                      initargs=(field,))
         self.fut = None
         self.ex.submit(int, 0)       # start the worker now (loads tables / terrain)
 

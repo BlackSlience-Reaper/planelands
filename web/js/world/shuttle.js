@@ -908,6 +908,52 @@ export class Shuttle {
     }
   }
 
+  /** jet-ferry flights (sim/engines.py): four turbojet nacelles on the wing roots beside the aft fuselage, built on
+   *  first use and shown only in a powered flight; the exhaust cones glow with the spool.  eng: st.pw.eng or null */
+  setJet(eng) {
+    const on = !!eng;
+    if (on && !this.jet) this._buildJet();
+    if (!this.jet) return;
+    this.jet.visible = on;
+    if (!on) return;
+    for (let i = 0; i < 4; i++) {
+      const n = (eng.n?.[i] ?? 0) / 100, m = this.jetGlow[i];
+      m.setRGB(1.0, 0.45 + 0.25 * n, 0.15 + 0.2 * n).multiplyScalar(eng.run?.[i] ? 0.15 + 2.2 * n * n : 0.0);
+    }
+  }
+  _buildJet() {
+    // mounts as in sim/engines.py (FRD, from the nominal CG): y +-2.9 / +-4.0, 0.6 m below the CG; the nacelle
+    // runs from x -5.2 (intake) to -11.2 (nozzle), half sunk into the thick wing root (drawn 0.25 m higher than
+    // the modelled thrust line so its upper half shows above the wing glove)
+    const g = new THREE.Group();
+    g.name = 'jet_engines';
+    const skin = metalMaterial(0xb9bcbf, 0.42, 0.75), dark = this.mat.dark;
+    this.jetGlow = [];
+    for (const y of [-4.0, -2.9, 2.9, 4.0]) {
+      const pts = [];
+      const L = 6.0, R = 0.62;
+      for (let i = 0; i <= 24; i++) {
+        const t = i / 24, r = R * (t < 0.12 ? 0.86 + 0.14 * Math.sin(t / 0.12 * Math.PI / 2) : t > 0.8 ? 1 - 0.28 * ((t - 0.8) / 0.2) ** 1.5 : 1);
+        pts.push(new THREE.Vector2(r, -t * L));
+      }
+      const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 40), skin);
+      body.rotation.z = -Math.PI / 2;                     // lathe -Y -> model -X (aft)
+      body.position.set(-5.2, -0.35, y);
+      g.add(body);
+      const intake = new THREE.Mesh(new THREE.CircleGeometry(0.52, 32), dark);
+      intake.rotation.y = Math.PI / 2; intake.position.set(-5.17, -0.35, y);
+      g.add(intake);
+      const glowMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+      this.jetGlow.push(glowMat.color);
+      const ex = new THREE.Mesh(new THREE.CircleGeometry(0.36, 32), glowMat);
+      ex.rotation.y = -Math.PI / 2; ex.position.set(-11.19, -0.35, y);
+      g.add(ex);
+    }
+    g.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.model.add(g);
+    this.jet = g;
+  }
+
   // ---------------- landing gear
   _wheelPair(r, w, sep) {
     const g = new THREE.Group();

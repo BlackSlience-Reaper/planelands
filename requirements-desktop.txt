@@ -1,0 +1,2 @@
+# Installs pythonnet on Windows. Microsoft Edge WebView2 Runtime is required on the system.
+pywebview==6.2.1

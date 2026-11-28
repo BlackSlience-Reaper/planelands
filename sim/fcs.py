@@ -244,6 +244,7 @@ class FlightControl:
         de_sym = float(np.mean(u_act[:4]))
         el_l = 0.5 * (u_act[CH_LI] + u_act[CH_LO])
         el_r = 0.5 * (u_act[CH_RI] + u_act[CH_RO])
+        rotate = False
 
         if not ground:
             # ---------------------------------------------------------- outer loop
@@ -286,9 +287,13 @@ class FlightControl:
             steer = cmd.get("steer", 0.0)
             r_c = V * math.tan(steer) / self.wheelbase if V > 3.0 else 0.0
             p_c = -1.2 * s.phi
-            if not s.wow_nose:
-                qr = cmd.get("pitch_rate")
-                q_c = qr if qr is not None else -1.5 * D2R
+            qr = cmd.get("pitch_rate")
+            # take-off (powered flight, sim/engines.py): the stick / the guidance commands a pitch rate also
+            # with the nose wheel on the runway (the rotation), and a released stick holds the attitude on
+            # the main gear instead of derotating
+            rotate = bool(cmd.get("takeoff")) and qr is not None and qr > 0.0
+            if not s.wow_nose or rotate:
+                q_c = qr if qr is not None else (0.0 if cmd.get("takeoff") else -1.5 * D2R)
                 if s.theta < 0.3 * D2R and qr is None:
                     q_c = 0.0
                 w_cmd = np.array([p_c, q_c, r_c])
@@ -333,7 +338,7 @@ class FlightControl:
                 u_eff = u_try
                 break
             u_eff = u_try
-        if ground and s.wow_nose:
+        if ground and s.wow_nose and not rotate:
             # pitch channel not controlled: impose the symmetric load-relief position
             asym_l = 0.5 * (u_eff[0] + u_eff[1]) - 0.5 * (u_eff[2] + u_eff[3])
             relief = self._relief(s, V)

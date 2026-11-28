@@ -8,6 +8,10 @@ web/data/assets.json
 web/data/terrain_meta.json
 web/data/world.json
 web/data/orbiter_geometry.json
+web/data/sites.json
+# satellite ground imagery (python -m worldgen.build --imagery)
+web/data/terrain_sat_*.webp
+web/data/imagery.json
 sim/data/
 # local tool settings
 .claude/settings.local.json

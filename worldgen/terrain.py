@@ -25,19 +25,89 @@ from .noise import F32, Perlin2, eroded_fbm, fbm, ridged, smoothstep
 
 
 # ---------------------------------------------------------------- analytic far field (mirrored in GLSL)
-def coast_x(y):
-    return 14000.0 + 4000.0 * np.sin(y / 23000.0 + 0.4) + 2500.0 * np.sin(y / 9100.0 + 1.3)
+# Parameters travel to the renderer in terrain_meta.json "far_field"; these defaults are the
+# procedural world's (a wavy N-S coast 14 km east, mountains far inland). The real-site build
+# fits a straight coast and drops the mountains.
+FAR_FIELD_DEFAULT = {"coast_x0": 14000.0, "coast_slope": 0.0, "coast_wiggle": 1.0,
+                     "land_rise": 0.0009, "hills": 1.0, "mountains": 1.0}
 
 
-def far_height(x, y):
-    d = x - coast_x(y)
+def coast_x(y, p=FAR_FIELD_DEFAULT):
+    return (p["coast_x0"] + p["coast_slope"] * y
+            + p["coast_wiggle"] * (4000.0 * np.sin(y / 23000.0 + 0.4) + 2500.0 * np.sin(y / 9100.0 + 1.3)))
+
+
+def far_height(x, y, p=FAR_FIELD_DEFAULT):
+    d = x - coast_x(y, p)
     inland = np.maximum(-d - 5000.0, 0.0)
-    land = 6.0 + 0.0009 * inland
-    hills = 140.0 * smoothstep(15000.0, 40000.0, inland) * (0.55 + 0.45 * np.sin(x / 7000.0) * np.sin(y / 5300.0))
-    mount = smoothstep(50000.0, 80000.0, inland) * (1500.0 + 700.0 * np.sin(y / 13000.0 + 0.7) * np.sin(x / 9000.0 + 1.1))
+    land = 6.0 + p["land_rise"] * inland
+    hills = p["hills"] * 140.0 * smoothstep(15000.0, 40000.0, inland) * (0.55 + 0.45 * np.sin(x / 7000.0) * np.sin(y / 5300.0))
+    mount = p["mountains"] * smoothstep(50000.0, 80000.0, inland) * (1500.0 + 700.0 * np.sin(y / 13000.0 + 0.7) * np.sin(x / 9000.0 + 1.1))
     hl = land + hills + mount
     hs = np.maximum(-8.0 - 0.004 * np.maximum(d, 0.0), -150.0)
     return hl + (hs - hl) * smoothstep(-300.0, 600.0, d)
+
+
+def flatten_airport(world, X, Y, h, water):
+    """Blend the airport_flat_zone rectangle to the runway elevation and keep it dry (the
+    simulator and the airport renderer assume flat, dry ground there). Returns
+    (h, water, ap_zone) where ap_zone is the slightly larger area kept free of land cover."""
+    along, across = _runway_frame(world, X, Y)
+    fz = world["airport_flat_zone"]
+    elev = float(world["runway"]["elevation"])
+    ax = np.maximum(np.abs(along) - fz["half_along"], 0.0)
+    cx_ = np.maximum(np.abs(across) - fz["half_across"], 0.0)
+    dd = np.hypot(ax, cx_)
+    amask = (1.0 - smoothstep(0.0, fz["blend"], dd)).astype(F32)
+    h = (h * (1.0 - amask) + elev * amask).astype(F32)
+    water = water.copy()
+    water[amask > 0.02] = 0.0
+    ap_zone = (np.hypot(np.maximum(np.abs(along) - fz["half_along"] - 300, 0), np.maximum(np.abs(across) - fz["half_across"] - 200, 0)) < 1.0)
+    # departure airports of the jet-ferry flights (sites.json "airports", passed in by build.py): each
+    # runway strip level at its elevation, with room for the taxiways and a short blend - short, because
+    # several sit between the sea and a lagoon (Patrick SFB, the Skid Strip) and must not fill them in
+    for e, n, hd, half_l, half_w, el in airport_strips(world):
+        dx, dy = math.sin(math.radians(hd)), math.cos(math.radians(hd))
+        a_ = (X - e) * dx + (Y - n) * dy
+        c_ = (X - e) * dy - (Y - n) * dx
+        d_ = np.hypot(np.maximum(np.abs(a_) - half_l - 400.0, 0.0), np.maximum(np.abs(c_) - half_w - 200.0, 0.0))
+        m_ = (1.0 - smoothstep(0.0, 600.0, d_)).astype(F32)
+        h = (h * (1.0 - m_) + el * m_).astype(F32)
+        water[m_ > 0.02] = 0.0
+        ap_zone |= d_ < 1.0
+    return h, water, ap_zone
+
+
+def airport_strips(world):
+    """Runway rectangles of world["airports"] in the world frame: (E, N, grid heading deg, half length,
+    half width, elevation).  Positions on the same azimuthal equidistant projection as the terrain;
+    the heading is turned from true to grid north (they differ away from the origin)."""
+    aps, geo = world.get("airports") or [], world.get("geo")
+    if not aps or not geo:
+        return []
+    lat0, lon0 = float(geo["lat"]), float(geo["lon"])
+    a, e2 = 6378137.0, 0.00669437999014
+    s2 = math.sin(math.radians(lat0)) ** 2
+    R = math.sqrt(a * (1 - e2) / (1 - e2 * s2) ** 1.5 * a / math.sqrt(1 - e2 * s2))
+
+    def en(lat, lon):
+        p0, p, dl = math.radians(lat0), math.radians(lat), math.radians(lon - lon0)
+        c = math.acos(max(-1.0, min(1.0, math.sin(p0) * math.sin(p) + math.cos(p0) * math.cos(p) * math.cos(dl))))
+        k = c / math.sin(c) if c > 1e-9 else 1.0
+        return (R * k * math.cos(p) * math.sin(dl),
+                R * k * (math.cos(p0) * math.sin(p) - math.sin(p0) * math.cos(p) * math.cos(dl)))
+
+    out = []
+    for ap in aps:
+        lat, lon, th = float(ap["lat"]), float(ap["lon"]), math.radians(float(ap["heading_deg"]))
+        p, dl = math.radians(lat), 1000.0 / 6371000.0
+        p2 = math.asin(math.sin(p) * math.cos(dl) + math.cos(p) * math.sin(dl) * math.cos(th))
+        l2 = math.radians(lon) + math.atan2(math.sin(th) * math.sin(dl) * math.cos(p), math.cos(dl) - math.sin(p) * math.sin(p2))
+        e0, n0 = en(lat, lon)
+        e1, n1 = en(math.degrees(p2), math.degrees(l2))
+        out.append((e0, n0, math.degrees(math.atan2(e1 - e0, n1 - n0)), 0.5 * float(ap["length"]),
+                    0.5 * float(ap["width"]), float(ap["elev"])))
+    return out
 
 
 # ---------------------------------------------------------------- helpers
@@ -217,16 +287,8 @@ def generate(world: dict, seed: int = 7, log=print):
     log(f"  lakes done {time.time()-t0:.1f}s")
 
     # ---- airport flattening
-    along, across = _runway_frame(world, X, Y)
-    fz = world["airport_flat_zone"]
     elev = float(world["runway"]["elevation"])
-    ax = np.maximum(np.abs(along) - fz["half_along"], 0.0)
-    cx_ = np.maximum(np.abs(across) - fz["half_across"], 0.0)
-    dd = np.hypot(ax, cx_)
-    amask = (1.0 - smoothstep(0.0, fz["blend"], dd)).astype(F32)
-    h = (h * (1.0 - amask) + elev * amask).astype(F32)
-    water[amask > 0.02] = 0.0
-    ap_zone = (np.hypot(np.maximum(np.abs(along) - fz["half_along"] - 300, 0), np.maximum(np.abs(across) - fz["half_across"] - 200, 0)) < 1.0)
+    h, water, ap_zone = flatten_airport(world, X, Y, h, water)
 
     # ---- blend into the analytic far field at the map border
     edge = np.maximum(np.abs(X), np.abs(Y))
@@ -298,8 +360,11 @@ def generate(world: dict, seed: int = 7, log=print):
         "towns": [[t[0], t[1], t[2]] for t in towns],
         "rivers": rivers,
         "lakes": [[l[0], l[1], l[2]] for l in lakes],
+        "site": "procedural",
         "landcover_channels": "R forest, G farmland, B urban, A water depth [dm]",
-        "far_field": "see worldgen/terrain.py far_height(); mirrored in web/js/terrain.js",
+        "far_field": dict(FAR_FIELD_DEFAULT),
+        "_far_field_doc": "parameters of worldgen/terrain.py far_height(); mirrored in web/js/render/terrain.js",
+        "shore_sand_height": 4.0,
         "build_seconds": round(time.time() - t0, 1),
     }
     return h, lc, meta

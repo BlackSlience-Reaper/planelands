@@ -9,6 +9,7 @@ import { Clouds } from './render/clouds.js';
 import { Post } from './render/post.js';
 import { Airport } from './world/airport.js';
 import { Shuttle } from './world/shuttle.js';
+import { AircraftLights } from './world/aircraft_lights.js';
 import { patchStandard } from './world/materials.js';
 import { Trail, ForceVectors } from './world/overlays.js';
 import { DragChute } from './world/chute.js';
@@ -27,6 +28,11 @@ import { SpawnPanel } from './ui/spawn.js';
 import { AdjustPanel } from './ui/adjust.js';
 import { Meds } from './ui/meds.js';
 import { Cockpit } from './world/cockpit.js';
+import { FlightSim } from './ui/flightsim.js';
+import { Tutorial } from './ui/tutorial.js';
+import { fetchRealWeather } from './world/real_weather.js';
+import { GamepadInput } from './ui/gamepad.js';
+import { CabinAudio } from './world/cabin_audio.js';
 
 const $ = (s) => document.querySelector(s);
 const ld = (txt, f) => { $('#ld-text').textContent = txt; if (f !== undefined) $('#ld-fill').style.width = `${Math.round(f * 100)}%`; };
@@ -104,17 +110,28 @@ async function main() {
     // precipitation / thunderstorm
     uRain: { value: 0 }, uWet: { value: 0 }, uStormCell: { value: new THREE.Vector4(0, 0, 1, 0) }, uRainSlant: { value: new THREE.Vector2() },
     uFlash: { value: new THREE.Vector4() }, uFlashCol: { value: new THREE.Vector3(0.78, 0.85, 1.0) }, uFlashAmb: { value: 0 }, uFlashVis: { value: 1 },
+    // the orbiter's landing light for the terrain shader (world/aircraft_lights.js): position, axis, candela (0 = off)
+    uLLPos: { value: new THREE.Vector3() }, uLLDir: { value: new THREE.Vector3(1, 0, 0) }, uLLI: { value: 0 },
   };
 
   ld('预计算大气散射 LUT…', 0.6); await nextFrame();
   const atmo = new Atmosphere(renderer, U);
 
   ld('构建地形 LOD…', 0.66); await nextFrame();
-  const terrain = new Terrain({ heightData: A.height, landcoverData: A.landcover, meta: A.meta, world: A.world, uniforms: U });
+  const terrain = new Terrain({ heightData: A.height, landcoverData: A.landcover, groundData: A.ground, imagery: A.imagery, meta: A.meta, world: A.world, uniforms: U });
   scene.add(terrain.group);
+  // satellite ground imagery (worldgen/imagery.py, CC BY 4.0): its credit goes where the rendering is described
+  if (A.imagery?.attribution) {
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = `地面卫星影像：${A.imagery.attribution}（CC BY 4.0）`;
+    $('section[data-pane="gfx"]').appendChild(note);
+  }
 
   ld('构建机场与跑道…', 0.74); await nextFrame();
   const airport = new Airport(A.world, U, terrain);
+  // departure runways of the jet-ferry flights (sites.json "airports")
+  airport.addDepartures((A.sites || []).find((s) => s.id === A.field)?.airports, A.world.geo);
   scene.add(airport.group);
 
   ld('构建航天飞机模型…', 0.8); await nextFrame();
@@ -122,6 +139,7 @@ async function main() {
   const shuttle = new Shuttle(geometry);
   shuttle.group.traverse((o) => { if (o.isMesh && o.material && o.material.isMeshStandardMaterial && !o.material.userData.csPatched) { patchStandard(o.material, U, { key: 'orb' }); o.material.userData.csPatched = true; } });
   scene.add(shuttle.group);
+  const acLights = new AircraftLights(shuttle, U);
   const forces = new ForceVectors(shuttle.model);
   const trail = new Trail();
   scene.add(trail.line);
@@ -139,6 +157,9 @@ async function main() {
   // airflow sound of the gliding orbiter, computed from the flight state (aeroacoustics.js)
   const aero = new AeroAudio(geometry);
   weather.audio.attachAero(aero);
+  // flight deck, APUs, gear, touchdown, tyres, brakes, drag chute, radio calls (cabin_audio.js), same bus
+  const cabinAudio = new CabinAudio();
+  weather.audio.attachExtra(cabinAudio);
   const gncViz = new GncViz(terrain);
   scene.add(gncViz.group);
   let lastPlan = null, lastMpc = null;
@@ -149,6 +170,9 @@ async function main() {
 
   // sun light (shadows for the orbiter + its shadow on the ground)
   const sun = new THREE.DirectionalLight(0xffffff, 20);
+  // night fill for the orbiter and the airport: the side away from the moon would otherwise be pure black
+  const nightFill = new THREE.HemisphereLight(0x8ea4d6, 0x20283a, 0);
+  scene.add(nightFill);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.bias = -0.0003;
@@ -208,6 +232,15 @@ async function main() {
 
   // ------------------------------------------------------------------ simulator link
   let elements = null;
+  // manual levers (toggles / speedbrake setting) as sent to the simulator; taken over from the vehicle when a
+  // flight starts and when the pilot takes control, so a gear that is down stays down and vice versa
+  const ctl = { gear: false, chute: false, sb: 0, brakes: 0 };
+  let ctlSync = true;
+  const syncCtl = (s) => {
+    if (!s) return;
+    ctl.gear = !!s.gear?.down_cmd; ctl.chute = (s.chute || 0) > 0.005;
+    ctl.sb = Math.max(0, Math.min(1, (s.surf?.speedbrake ?? 0) / 98.6));
+  };
   // WebSocket backend (server.py): port ?ws=PORT, else whatever the HTTP server reports, else the default
   let wsPort = +qs.get('ws') || 0;
   if (!wsPort && !local) {
@@ -222,6 +255,12 @@ async function main() {
       linkPill(`加载仿真 · ${m.who === 'planner' ? '规划器 ' : ''}${m.stage} ${Math.round((m.f || 0) * 100)}%`);
     },
     onHello: (m) => {
+      // the page is built for one landing site; a backend at another one (started there, or switched by
+      // another page) is asked to come here. An old backend without sites names none.
+      if (m.field && m.field !== A.field && !fieldWant) {
+        toast(`仿真后端在另一个着陆场（${m.field}），正在切换到本场景的着陆场…`, 'warn', 6000);
+        link.send({ type: 'field', id: A.field });
+      }
       if (m.elements) { elements = m.elements; forces.setElements(m.elements); }
       if (m.flow_geo) airflow.setGeometry(m.flow_geo);
       if (m.guidance && m.guidance.available) {
@@ -239,17 +278,23 @@ async function main() {
     onPlan: (m) => { lastPlan = m; gncViz.setPlan(m); },
     // every raw state (also while the tab is hidden): trail / map track / vertical-situation history
     onState: (m) => {
+      if (ctlSync) { ctlSync = false; syncCtl(m); }
       trail.pushRaw(m.t, m.pos, Math.hypot(m.vel[0], m.vel[1], m.vel[2]));
       if (m.scrape && m.scrape.length) { scrapeQ.push({ t: m.t, ep: m._ep, list: m.scrape }); if (scrapeQ.length > 600) scrapeQ.shift(); }
       hud.pushTrail(m.pos);
       hud.pushProfile(m);
     },
     onEpisode: () => {
+      ctlSync = true;
       trail.clear(); hud.clearTrail(); smoke.clear(); sparks.clear(); spray.clear(); scrapeQ.length = 0;
       aero.reset(); chute.reset(); shuttle.setChuteDoor(false); prevWow = null; meds.resetAlarms(); airflow.reset();
     },
     onMpc: (m) => { lastMpc = m.pred; gncViz.setMpc(m.pred); },
-    onEvent: (m) => { toast(zhEvent(m.text), m.level || 'info', m.level === 'error' ? 8000 : 5000); meds.event(m); },
+    onEvent: (m) => {
+      // manual flight: the guidance only advises (flight director) - its routine planning chatter stays off the screen
+      if (m.fd && m.level === 'info' && /^(plan #|replan:|approach re-selection|phase )/.test(m.text || '')) return;
+      toast((m.fd ? '飞行指引 · ' : '') + zhEvent(m.text), m.level || 'info', m.level === 'error' ? 8000 : 5000); meds.event(m);
+    },
     onStatus: (s, info) => {
       const p = $('#pill-link');
       p.classList.toggle('ok', s === 'online'); p.classList.toggle('bad', s !== 'online');
@@ -259,6 +304,37 @@ async function main() {
     },
   });
   let lastAero = null;
+  // ------------------------------------------------------------------ landing site
+  // Switching site = the simulator builds the new site (its data on first use: downloads, about a minute),
+  // confirms, and the page reloads with ?field= for it; the flight-sim dialog then reopens by itself
+  // (sessionStorage) so the player goes on choosing the route.
+  let fieldWant = null;
+  const siteName = (id) => { const s = A.sites.find((x) => x.id === id); return s ? (s.short_zh || s.name_zh || id) : id; };
+  function switchField(id) {
+    if (local) { toast('网页版只带一个着陆场；其他着陆场请用桌面版或本机服务器（python server.py）', 'warn', 8000); return; }
+    if (!link.connected) { toast('切换着陆场需要连接 Python 仿真后端', 'warn'); return; }
+    if (fieldWant) return;
+    fieldWant = id;
+    $('#loading').classList.remove('done');
+    ld(`正在准备${siteName(id)}着陆场…（第一次需要下载地形数据，约一分钟）`, 0.1);
+    link.send({ type: 'field', id });
+  }
+  link.onField = (m) => {
+    if (m.type === 'field_error') {
+      if (fieldWant !== m.id) { toast(`仿真后端没能切换到着陆场 ${m.id}：${m.text}`, 'error', 9000); return; }
+      fieldWant = null;
+      $('#loading').classList.add('done');
+      toast(`无法切换到${siteName(m.id)}：${m.text}`, 'error', 10000);
+      return;
+    }
+    if (fieldWant && m.id === fieldWant) {
+      ld(`${siteName(m.id)}已就绪，正在载入场景…`, 0.3);
+      sessionStorage.setItem('pl.fs.reopen', m.id);
+      const u = new URL(location.href);
+      u.searchParams.set('field', m.id);
+      location.replace(u.href);
+    }
+  };
   // browser build: tell open pages when a new release has been deployed (index.html is revalidated)
   if (PL.ver) {
     let told = false;
@@ -287,9 +363,10 @@ async function main() {
   bindRange('ts', (v) => `${TS[v]}×`, (v) => link.send({ type: 'sim', action: 'set_time_scale', value: TS[v] }));
   // wind: sliders are the means; with automatic weather the simulator lets them wander and the storm
   // forcing (cloud field at the orbiter) makes them rougher inside / under cumulonimbus
+  let envQuiet = false;
   function sendEnv(quiet = false) {
     link.send({ type: 'env', wind_speed: +$('#wind').value, wind_dir: +$('#winddir').value, turbulence: +$('#turb').value,
-      auto: $('#wind-auto').checked, quiet: quiet === true });
+      auto: $('#wind-auto').checked, quiet: quiet === true || envQuiet });
   }
   bindRange('wind', (v) => `${v} m/s`, sendEnv);
   bindRange('winddir', (v) => `${v}°`, sendEnv);
@@ -298,7 +375,10 @@ async function main() {
   let stormSendT = 0;
   // water film on the runway for the simulator's tyre friction (sent when it changes, and now and then)
   let surfSendT = 0, surfSent = -1;
-  bindRange('cbase', (v) => `${v} m`, (v) => { U.uCloudBase.value = v; });
+  // the slider, the presets and live weather give the cloud base above the field; the renderer's
+  // uCloudBase is above sea level (it matters at the inland sites, 700-1200 m up)
+  const fieldElev = A.world.runway?.elevation || 0;
+  bindRange('cbase', (v) => `${v} m`, (v) => { U.uCloudBase.value = v + fieldElev; });
   bindRange('cthick', (v) => `${v} m`, (v) => { U.uCloudThick.value = v; });
   bindRange('ccov', (v) => v.toFixed(2), (v) => { U.uCloudCoverage.value = v; });
   bindRange('cdens', (v) => v.toFixed(2), (v) => { U.uCloudDensity.value = v; });
@@ -323,7 +403,12 @@ async function main() {
   // the storm cell over the airport is off by default (browsers may restore an earlier tick on reload)
   $('#storm-cell').checked = false; weather.settings.cell = false;
   $('#storm-cell').addEventListener('change', (e) => { weather.settings.cell = e.target.checked; clouds.invalidate(); });
-  $('#sound').addEventListener('change', (e) => weather.audio.setEnabled(e.target.checked));
+  $('#sound').addEventListener('change', (e) => { weather.audio.setEnabled(e.target.checked); if (!e.target.checked) cabinAudio.hush(); });
+  // volume (remembered): the whole master bus - wind, rain, thunder, the vehicle sounds and the radio voice
+  { const v = localStorage.getItem('pl.volume'); if (v !== null && isFinite(+v)) $('#volume').value = v; }
+  bindRange('volume', (v) => `${Math.round(v * 100)}%`, (v) => { weather.audio.setVolume(v); cabinAudio.volume = v; localStorage.setItem('pl.volume', String(v)); });
+  $('#radio').checked = cabinAudio.radio;
+  $('#radio').addEventListener('change', (e) => cabinAudio.setRadio(e.target.checked));
   $('#btn-strike').addEventListener('click', () => weather.strikeNow(camera, groundY));
   $('#show-forces').addEventListener('change', (e) => { settings.showForces = e.target.checked; forces.group.visible = e.target.checked; });
   const setFlow = (on) => {
@@ -353,15 +438,20 @@ async function main() {
     document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
     document.querySelectorAll('section[data-pane]').forEach((s) => s.classList.toggle('on', s.dataset.pane === b.dataset.tab));
   }));
-  let simMode = 'AUTO';
-  document.querySelectorAll('#mode-seg button').forEach((b) => b.addEventListener('click', () => {
-    simMode = b.dataset.mode;
-    document.querySelectorAll('#mode-seg button').forEach((x) => x.classList.toggle('on', x === b));
-    document.body.classList.toggle('manual', simMode === 'MANUAL');
-    link.send({ type: 'mode', mode: simMode });
+  // control mode: AUTO (the guidance flies) / MANUAL (stick; the guidance is the flight director).  send = false
+  // only follows a change the simulator already made (a flight started in MANUAL, another client)
+  let simMode = 'AUTO', modeHold = 0;
+  function setMode(mode, send = true) {
+    mode = mode === 'MANUAL' ? 'MANUAL' : 'AUTO';
+    if (mode === 'MANUAL' && simMode !== 'MANUAL') syncCtl(link.latest);
+    simMode = mode; modeHold = performance.now() + 1200;
+    document.querySelectorAll('#mode-seg button').forEach((x) => x.classList.toggle('on', x.dataset.mode === mode));
+    document.body.classList.toggle('manual', mode === 'MANUAL');
+    if (send) link.send({ type: 'mode', mode });
     // phone: switching to manual flight closes the sheet so the virtual stick shows up
-    if (simMode === 'MANUAL' && MOBILE_MQ.matches) openSheet(null);
-  }));
+    if (mode === 'MANUAL' && MOBILE_MQ.matches) openSheet(null);
+  }
+  document.querySelectorAll('#mode-seg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
   document.querySelectorAll('#q-seg button').forEach((b) => b.addEventListener('click', () => {
     quality = b.dataset.q;
     document.querySelectorAll('#q-seg button').forEach((x) => x.classList.toggle('on', x === b));
@@ -388,9 +478,7 @@ async function main() {
   $('#btn-pause').addEventListener('click', () => link.send({ type: 'sim', action: 'toggle_pause' }));
   $('#btn-final').addEventListener('click', () => {
     link.send({ type: 'sim', action: 'reset', scenario: 'final' }); clearEpisode();
-    simMode = 'AUTO'; document.querySelectorAll('#mode-seg button').forEach((x) => x.classList.toggle('on', x.dataset.mode === 'AUTO'));
-    document.body.classList.remove('manual');
-    link.send({ type: 'mode', mode: 'AUTO' });
+    setMode('AUTO');
   });
 
   // ------------------------------------------------------------------ mobile: dock + sheets
@@ -432,18 +520,74 @@ async function main() {
   }
   setCam('chase');
 
+  // ------------------------------------------------------------------ flight-simulator mode
+  // environment presets go through the page's own controls, so the panels show what is flown
+  function applyEnv(e) {
+    envQuiet = true;
+    if (e.preset) document.querySelector(`.presets button[data-preset="${e.preset}"]`)?.click();
+    for (const k of ['tod', 'doy', 'cbase', 'cthick', 'ccov', 'cirrus', 'wind', 'winddir', 'turb']) {
+      if (e[k] == null) continue;
+      const el = $('#' + k); el.value = e[k]; el.dispatchEvent(new Event('input'));
+    }
+    if (e.auto != null) $('#wind-auto').checked = !!e.auto;
+    envQuiet = false;
+    sendEnv(true);
+    if (!$('#wind-auto').checked) link.send({ type: 'storm', turb: 0, gust: 0, draft: 0 });
+    clouds.invalidate();
+  }
+  const flightsim = new FlightSim({
+    root: $('#flightsim'), button: $('#btn-flightsim'), link, world: A.world, terrain,
+    // the browser build (simulator in the page) carries one site's data only: offer just that one
+    sites: local ? A.sites.filter((s) => s.id === A.field) : A.sites, field: A.field, defaultField: A.defaultField,
+    hooks: {
+      switchField,
+      setMode, setCam: (m) => setCam(m), applyEnv, clearEpisode: () => clearEpisode(), toast, zh: zhEvent,
+      // real time, and the HUD symbology (flight-path marker, guidance diamond) also outside the flight deck
+      prepare: () => { const el = $('#ts'); if (+el.value !== 1) { el.value = 1; el.dispatchEvent(new Event('input')); } },
+      setHud: (on) => { const was = settings.showHud; settings.showHud = on; $('#show-hud').checked = on; return was; },
+      tutorial: () => tutorial.begin(), onExit: () => tutorial.end('exit'),
+      // the weather at the real site right now (Open-Meteo); always resolves - a failed request only says so
+      liveWeather: () => fetchRealWeather(A.world).then(({ set, text }) => { applyEnv(set); toast(text, 'info', 9000); })
+        .catch((e) => { toast(`${e.message}，沿用当前天气`, 'warn', 7000); }),
+    },
+  });
+  // route previews of the start dialog share the spawn_check answers with the spawn panel (told apart by id)
+  { const panelCheck = link.onSpawnCheck; link.onSpawnCheck = (m) => { if (!flightsim.onCheck(m)) panelCheck?.(m); }; }
+  // the lesson always flies the same thing: the straight-in approach on a calm clear day with nothing to manage
+  const tutorial = new Tutorial({
+    root: $('#tutorial'), link,
+    startFlight: () => flightsim.start({ scenario: 'approach', env: 'clear', fuel: 'nominal', lesson: true }),
+  });
+
   // keyboard: cameras, sim, manual control
   const keys = new Set();
-  const ctl = { gear: false, chute: false, sb: 0, brakes: 0 };
+  // stick / pedal / lever positions as sent to the simulator (also drawn by the flight-simulator panel)
+  const inp = { pitch: 0, roll: 0, yaw: 0, sb: 0 };
+  // gamepads / flight sticks (ui/gamepad.js): their axes are read with the keys in the control sender below, their
+  // buttons arrive as the keyboard's own key presses (so the game mode and the lesson treat them like the keys)
+  const pad = new GamepadInput({
+    key: (code) => { dispatchEvent(new KeyboardEvent('keydown', { code })); dispatchEvent(new KeyboardEvent('keyup', { code })); },
+    // next of the camera buttons on screen (in the game mode: outside / flight deck)
+    view: () => {
+      const vis = [...cams.querySelectorAll('button')].filter((b) => b.offsetParent !== null);
+      vis[(vis.findIndex((b) => b.classList.contains('on')) + 1) % vis.length]?.click();
+    },
+    toast,
+  });
+  $('#btn-pad').addEventListener('click', () => pad.open());
   addEventListener('keydown', (e) => {
     if (e.target.closest && e.target.closest('input,select,textarea')) return;
+    if (tutorial.onKey(e)) return;                 // Enter / Esc belong to the lesson while it runs
+    if (flightsim.onKey(e)) return;
     keys.add(e.code);
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= CAMERA_MODES.length) setCam(CAMERA_MODES[n - 1]);
     if (e.code === 'KeyP') link.send({ type: 'sim', action: 'toggle_pause' });
     if (e.code === 'KeyR') { link.send({ type: 'sim', action: 'reset' }); clearEpisode(); }
-    if (e.code === 'KeyH') document.body.classList.toggle('ui-hidden');
+    // say how to get the panels back: a bare view with no controls looks like a frozen page
+    if (e.code === 'KeyH' && document.body.classList.toggle('ui-hidden')) toast('界面已隐藏，按 H 恢复', 'info', 2500);
     if (e.code === 'KeyV') setFlow(!airflow.enabled);
+    if (e.code === 'KeyM' && !e.repeat) setMode(simMode === 'MANUAL' ? 'AUTO' : 'MANUAL');
     if (rig.mode !== 'free') {
       if (e.code === 'KeyG') { ctl.gear = !ctl.gear; toast(ctl.gear ? '起落架放下指令' : '起落架收起指令'); }
       if (e.code === 'KeyC') { ctl.chute = !ctl.chute; toast(ctl.chute ? '减速伞展开指令' : '减速伞抛离指令'); }
@@ -490,21 +634,51 @@ async function main() {
   }
   const tcGear = $('#tc-gear'), tcChute = $('#tc-chute'), tcSb = $('#tc-sb');
   const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  // the pad's throttle lever / rocker is the Shuttle's SBTC: the throttle while the jet-ferry engines run (sent like
+  // the game mode's = / - keys), the speedbrake otherwise (like Z / X); the throttle buttons always mean the throttle
+  function padLever(P, lt) {
+    const pw = lt?.pw, jet = !!(pw && !pw.glide && pw.eng?.run?.some(Boolean));
+    const thrRate = (P.hold.thrUp ? 1 : 0) - (P.hold.thrDn ? 1 : 0);
+    if (pw && (thrRate || (jet && (P.lever !== null || P.leverRate)))) {
+      let lv = flightsim._lever ?? pw.lever ?? 0;
+      if (jet && P.lever !== null) lv = P.lever;
+      lv = clamp01(lv + 0.02 * thrRate + (jet ? 0.025 * P.leverRate : 0));
+      // flightsim keeps the lever the keys step from; same message as its keys
+      if (lv !== flightsim._lever) { flightsim._lever = lv; link.send({ type: 'engines', ep: lt.episode, throttle: lv }); }
+    }
+    if (!jet && lt?.axis?.sb !== 'AUTO') {
+      if (P.lever !== null) ctl.sb = P.lever;
+      if (P.leverRate) ctl.sb = clamp01(ctl.sb + 0.05 * P.leverRate);
+    }
+  }
   setInterval(() => {
-    if (simMode !== 'MANUAL' || rig.mode === 'free') return;
+    const P = pad.poll();
+    inp.sb = ctl.sb;
+    if (simMode !== 'MANUAL' || rig.mode === 'free') { inp.pitch = inp.roll = inp.yaw = 0; return; }
     const k = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0);
-    if (keys.has('KeyX') || touch.sbUp) ctl.sb = Math.min(1, ctl.sb + 0.05);
-    if (keys.has('KeyZ') || touch.sbDn) ctl.sb = Math.max(0, ctl.sb - 0.05);
-    ctl.brakes = keys.has('KeyB') || touch.brake ? 1 : 0;
+    // speedbrake channel on the autopilot: the lever follows the surface, so taking it back does not jump
+    const lt = link.latest;
+    if (lt?.axis?.sb === 'AUTO' && lt.surf) ctl.sb = Math.max(0, Math.min(1, lt.surf.speedbrake / 98.6));
+    else {
+      if (keys.has('KeyX') || touch.sbUp || P.hold.sbOpen) ctl.sb = Math.min(1, ctl.sb + 0.05);
+      if (keys.has('KeyZ') || touch.sbDn || P.hold.sbClose) ctl.sb = Math.max(0, ctl.sb - 0.05);
+    }
+    padLever(P, lt);
+    // analog brakes from a trigger / toe pedal; the key, the touch button and a brake button are full braking
+    ctl.brakes = keys.has('KeyB') || touch.brake || P.hold.brakes ? 1 : P.brakes;
     tcGear.classList.toggle('on', ctl.gear); tcChute.classList.toggle('on', ctl.chute);
     tcSb.style.width = `${Math.round(ctl.sb * 100)}%`;
-    link.send({
-      type: 'control',
-      pitch: clamp1(k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + touch.pitch),
-      roll: clamp1(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + touch.roll),
-      yaw: clamp1(k('KeyE', 'KeyE') - k('KeyQ', 'KeyQ') + (touch.yawR ? 1 : 0) - (touch.yawL ? 1 : 0)),
+    // stick forward (axis -1) = nose down, as W; the pad adds to the keys
+    inp.pitch = clamp1(k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp') + touch.pitch + P.pitch);
+    inp.roll = clamp1(k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft') + touch.roll + P.roll);
+    inp.yaw = clamp1(k('KeyE', 'KeyE') - k('KeyQ', 'KeyQ') + (touch.yawR ? 1 : 0) - (touch.yawL ? 1 : 0) + P.yaw);
+    inp.sb = ctl.sb;
+    // ep: the flight these levers belong to (the simulator drops them once it has started another one)
+    link.send({ type: 'control', ep: link.latest?.episode, pitch: inp.pitch, roll: inp.roll, yaw: inp.yaw,
       speedbrake: ctl.sb, gear: ctl.gear, brakes: ctl.brakes, chute: ctl.chute,
-    });
+      // body flap ] down / [ up (held); used by the simulator only while its channel is MAN
+      bodyflap: k('BracketRight', 'BracketRight') - k('BracketLeft', 'BracketLeft') });
   }, 33);
 
   // ------------------------------------------------------------------ frame loop
@@ -513,6 +687,8 @@ async function main() {
   const wind3 = new THREE.Vector3(), vAir3 = new THREE.Vector3(), attachW = new THREE.Vector3();
   const aeroAx = { f: new THREE.Vector3(), u: new THREE.Vector3(), r: new THREE.Vector3(), cr: new THREE.Vector3(), zero: new THREE.Vector3() };
   const sunRad = new THREE.Color(), ambC = new THREE.Color();
+  const sunTrue = new THREE.Vector3();
+  const SUN_I = 20, MOON_I = 0.32;
   const contacts = [];
   const scrapeAt = new THREE.Vector3(), scrapeV = new THREE.Vector3(), rollFwd = new THREE.Vector3();
   const sprayGears = [0, 1, 2].map(() => ({ c: null, wow: false, load: 0, spin: 1 }));
@@ -544,10 +720,31 @@ async function main() {
   if (renderer.compileAsync) renderer.compileAsync(cockpit.scene, camera).catch((e) => console.warn('cockpit shader pre-compile', e));
   ld('就绪', 1);
   setTimeout(() => $('#loading').classList.add('done'), 250);
+  // reloaded for another landing site from the flight-sim dialog: back in the dialog, at the new site; the
+  // route preview is asked again once the simulator link is up (open() re-sends it)
+  if (sessionStorage.getItem('pl.fs.reopen') === A.field) {
+    sessionStorage.removeItem('pl.fs.reopen');
+    flightsim.open();
+    const t0 = performance.now();
+    const iv = setInterval(() => {
+      if (!link.connected && performance.now() - t0 < 20000) return;
+      clearInterval(iv);
+      if (flightsim.dialogOpen) flightsim.open();
+    }, 300);
+  }
+
+  // frame-rate cap (画质 tab, default 60): requestAnimationFrame follows the display - 144 / 240 Hz screens, and
+  // embedded views without vsync run it several hundred times a second - and every frame is a full
+  // volumetric-cloud / post-processing pass; frames beyond the cap are skipped
+  let fpsCap = +(localStorage.getItem('pl.fpscap') ?? 60);
+  if (![0, 30, 60, 90, 120].includes(fpsCap)) fpsCap = 60;
+  $('#fpscap').value = String(fpsCap);
+  $('#fpscap').addEventListener('change', (e) => { fpsCap = +e.target.value; localStorage.setItem('pl.fpscap', String(fpsCap)); });
 
   function loop() {
     requestAnimationFrame(loop);
     const now = performance.now();
+    if (fpsCap > 0 && now - last < 1000 / fpsCap - 1.5) return;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     fpsAcc += dt; fpsN++;
@@ -564,10 +761,23 @@ async function main() {
     U.uCloudTime.value += dt * ts;
 
     if (todAnim) { tod += dt * 120 / 3600; if (tod > 20.5) tod = 4.5; $('#tod').value = tod; $('#tod').dispatchEvent(new Event('input')); }
-    sunDirection(28.6, doy, tod, U.uSunDir.value);
-    const sd = U.uSunDir.value;
-    const night = THREE.MathUtils.smoothstep(-sd.y, -0.02, 0.12);
+    sunDirection(A.world.geo?.lat ?? 28.6, doy, tod, sunTrue);
+    const night = THREE.MathUtils.smoothstep(-sunTrue.y, -0.02, 0.12);
     U.uNight.value = night;
+    // One celestial body lights the whole renderer (uSunDir / uSunIntensity drive the sky LUTs, terrain, clouds,
+    // vehicle, shadows).  With the sun alone a night was pure black - ground, horizon and the orbiter itself
+    // invisible - so once twilight has faded (sun ~8-11 deg down) that body becomes a full moon: the antisolar
+    // point, kept at least ~25 deg up so it actually lights the ground.  Its level is not the real 1e-6 of the
+    // sun but what the night exposure turns into a readable moonlit scene (about a tenth of daylight on screen).
+    const sd = U.uSunDir.value;
+    const moonK = THREE.MathUtils.smoothstep(-sunTrue.y, 0.19, 0.25);
+    if (moonK > 0) {
+      sd.set(-sunTrue.x, Math.max(-sunTrue.y, 0.42), -sunTrue.z).normalize();
+      U.uSunIntensity.value = MOON_I * moonK;
+    } else {
+      sd.copy(sunTrue);
+      U.uSunIntensity.value = SUN_I * Math.max(1 - THREE.MathUtils.smoothstep(-sunTrue.y, 0.13, 0.19), 1e-4);
+    }
 
     // wind drift of the clouds
     const ws = +$('#wind').value, wd = +$('#winddir').value * Math.PI / 180;
@@ -583,6 +793,7 @@ async function main() {
       shuttle.group.position.copy(pos3);
       shuttle.group.quaternion.copy(quat3);
       shuttle.setSurfaces(st.surf);
+      shuttle.setJet(st.pw ? st.pw.eng : null);   // jet-ferry flights: the four engine nacelles, their exhaust glow
       const gs = Math.hypot(st.vel[0], st.vel[1]);
       shuttle.setGear(st.gear ? st.gear.pos : 0, st.gear?.compress, st.gear?.wow, dt * ts, gs);
       agl = st.air?.agl ?? (st.pos[2] - terrain.surfaceAt(st.pos[0], st.pos[1]));
@@ -593,6 +804,8 @@ async function main() {
       $('#pill-time em').textContent = `${(st.t || 0).toFixed(1)} s${st.paused ? ' ❚❚' : ''}`;
       $('#btn-pause').textContent = st.paused ? '▶ 继续' : '❚❚ 暂停';
       dockPause.classList.toggle('paused', !!st.paused);
+      // the simulator changed the control mode itself (a flight started in MANUAL, another client)
+      if ((st.mode === 'AUTO' || st.mode === 'MANUAL') && st.mode !== simMode && now > modeHold) setMode(st.mode, false);
     }
 
     // ---------------- camera
@@ -620,6 +833,8 @@ async function main() {
     const T = sunTransmittanceCPU(sh, sd.y, U.uHaze.value);
     sun.color.setRGB(T[0], T[1], T[2]);
     sun.intensity = U.uSunIntensity.value;
+    nightFill.intensity = 0.3 * night;
+    acLights.update(U.uTime.value, { gearPos: st?.gear ? st.gear.pos : 0, night, camera, on: !inCockpit });
     // shadow frustum: around the orbiter (and its ground shadow), or tight around the flight deck so
     // the window frames throw crisp sun patches into the cabin
     const sc = sun.shadow.camera;
@@ -766,6 +981,7 @@ async function main() {
         groundAlt: terrain.surfaceAt(ce[0], ce[1]), cabin: inCockpit, rh: 60 + 35 * Math.min(1, weather.rainCam),
         mute: !!st.paused });
     }
+    cabinAudio.update({ st, dt: dt * ts, cabin: inCockpit, dist: st ? camera.position.distanceTo(pos3) : 1e9, paused: !!st?.paused });
 
     // ---------------- render
     // in the flight deck the eye adapts to the darker cabin: about +0.6 EV
@@ -835,11 +1051,13 @@ async function main() {
       st, plan: lastPlan, planPts: gncViz.planPts, mpc: lastMpc, trail: hud.trail, prof: hud.profHist, runway: A.world.runway,
       link: link.connected ? 'online' : link.offline ? 'local' : 'offline', night: U.uNight.value, cockpit: inCockpit,
     });
+    flightsim.update(st, inp, rig.mode === 'cockpit');
+    tutorial.update(st, inp);
   }
   loop();
   window.__planelands = {
     THREE, renderer, scene, camera, U, terrain, airport, shuttle, clouds, post, atmo, rig, link, setCam, gncViz, hud, meds, chute, smoke, trail, weather, cockpit, aero,
-    sparks, spray, wake, sparkLight, airflow,
+    sparks, spray, wake, sparkLight, airflow, flightsim, tutorial, pad, cabinAudio,
     injectPlan(m) { lastPlan = m; gncViz.setPlan(m); }, injectMpc(p) { lastMpc = p; gncViz.setMpc(p); },
     // debug helper: free camera at runway-frame (u, v, height) looking at heading/pitch (deg)
     look(u, v, h, hdgDeg, pitchDeg) { setCam('free'); airport.toWorld(u, v, h, rig.free.pos); rig.free.yaw = -hdgDeg * Math.PI / 180; rig.free.pitch = pitchDeg * Math.PI / 180; },

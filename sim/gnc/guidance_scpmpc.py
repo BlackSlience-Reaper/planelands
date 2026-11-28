@@ -81,11 +81,15 @@ class ScpMpcGuidance(GuidanceBase):
         opts = getattr(ctx, "options", None) or {}
         self.planner_mode = opts.get("planner", "sync")
         self.ends = runway_ends(ctx.world)
+        # the heading_deg direction (world.json ends[1]): the end assumed before any plan names one
+        self.end_main = self.ends[str(ctx.world["runway"]["ends"][1])]
+        self.only = None         # runway end pinned by the pilot (route with a chosen destination runway)
         elev = ctx.world["runway"]["elevation"]
         self.pm = PlanningModel(ctx.tables, ctx.mass, ctx.S, ground_elev=elev)
         self.mpc = Mpc(self.pm)
         if self.planner_mode == "async":
-            self.planner = AsyncPlanner()
+            # the worker process builds its own planning context: it must load the same landing site
+            self.planner = AsyncPlanner(ctx.world.get("field", {}).get("id"))
         elif self.planner_mode == "external":     # browser build: planner in its own Web Worker
             from .planner import ExternalPlanner
             self.planner = ExternalPlanner()
@@ -199,6 +203,8 @@ class ScpMpcGuidance(GuidanceBase):
         u0 = self.u_prev if self.u_prev is not None else np.array([s.alpha, 0.0, 0.0])
         req = dict(x0=x, u0=u0, t0=t, wind=self._wind(), prefer=prefer, episode=self.episode,
                    reselect=bool(reselect))
+        if self.only in self.ends:
+            req["only"] = self.only
         if t < self.fault_scp_until:
             req["fault_scp"] = True
             warm = False
@@ -359,7 +365,8 @@ class ScpMpcGuidance(GuidanceBase):
         if self.planner_mode != "sync":
             # already on final (e.g. the short-final demo): the A/L reference needs no SCP, build it
             # here instead of flying the first seconds without a plan while the worker is busy
-            fin = _final_approach(SimpleNamespace(ends=self.ends), self.pm, x)
+            ends = {self.only: self.ends[self.only]} if self.only in self.ends else self.ends
+            fin = _final_approach(SimpleNamespace(ends=ends), self.pm, x)
             if fin is not None:
                 fin.update(t0=s.t, episode=self.episode, wind=self._wind())
                 self.pending = False
@@ -598,7 +605,7 @@ class ScpMpcGuidance(GuidanceBase):
         """Energy high: circle the HAC centre (radius for ~35 deg bank, shrinking as the vehicle
         slows), speedbrake out; re-plans pick a route as soon as the energy fits."""
         if self.hold is None:
-            end = self.rwy or self.ends["33"]
+            end = self.rwy or self.end_main
             c = ApproachConfig()
             self.hold = {"center": np.array(end.from_rwy(c.x_wp2, c.r_hac), float), "dir": 1}
         C, d = self.hold["center"], self.hold["dir"]
@@ -727,7 +734,7 @@ class ScpMpcGuidance(GuidanceBase):
             self.phase, self.sub = "ROLLOUT", ""
         if nose and self.t_nose is None:
             self.t_nose = t
-        rwy = self.rwy or self.ends["33"]
+        rwy = self.rwy or self.end_main
         steer, xr, yr = rollout_steer(rwy, s)
         gs = s.ground_speed
         brakes = 0.0

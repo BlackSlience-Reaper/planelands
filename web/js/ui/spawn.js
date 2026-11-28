@@ -233,7 +233,8 @@ export class SpawnPanel {
     const a = this._toPx(-Math.sin(h) * L / 2, -Math.cos(h) * L / 2), b = this._toPx(Math.sin(h) * L / 2, Math.cos(h) * L / 2);
     g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
     g.fillStyle = '#fff'; g.font = '600 18px ui-monospace, monospace';
-    g.fillText('33', a[0] - 30, a[1] + 20); g.fillText('15', b[0] + 8, b[1] - 6);
+    // ends[1] lands along heading_deg from end a (KSC 33), ends[0] from end b
+    g.fillText(String(rw.ends[1]), a[0] - 30, a[1] + 20); g.fillText(String(rw.ends[0]), b[0] + 8, b[1] - 6);
     // current vehicle
     const v = this.vehicle;
     if (v && v.pos) {
@@ -258,7 +259,7 @@ export class SpawnPanel {
     g.fillText(lbl, px + 12, py + (ey > py ? -12 : 26));
     // chosen runway end highlight
     if (c && c.reachable) {
-      const P = c.rwy === '33' ? a : b;
+      const P = c.rwy === String(rw.ends[1]) ? a : b;
       g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); g.arc(P[0], P[1], 12, 0, Math.PI * 2); g.stroke();
     }
   }
