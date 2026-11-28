@@ -329,5 +329,7 @@ class PoweredGuidance:
         x, y = self.dest_rwy.to_rwy(s.pos[0], s.pos[1])
         self.tel = {"phase": self.phase, "target": dict(self.target), "dist_thr": self.dist_thr(s),
                     "gate": [float(self.gate[0]), float(self.gate[1])],
+                    # the point being flown to en route (the gate or the fix; None once inbound on the centreline)
+                    "wp": None if self.target_pt is None else [float(self.target_pt[0]), float(self.target_pt[1])],
                     "dist_gate": float(math.hypot(self.gate[0] - s.pos[0], self.gate[1] - s.pos[1])),
                     "vr": round(self.vr()), "x_thr": x, "y_thr": y}

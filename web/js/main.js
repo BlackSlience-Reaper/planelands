@@ -302,6 +302,8 @@ async function main() {
     onEvent: (m) => {
       // manual flight: the guidance only advises (flight director) - its routine planning chatter stays off the screen
       if (m.fd && m.level === 'info' && /^(plan #|replan:|approach re-selection|phase )/.test(m.text || '')) return;
+      // the simulator lowered the gear for the pilot (ASSIST auto_gear): the lever here goes with it
+      if (/^gear down \(automatic/.test(m.text || '')) ctl.gear = true;
       toast((m.fd ? '飞行指引 · ' : '') + zhEvent(m.text), m.level || 'info', m.level === 'error' ? 8000 : 5000); meds.event(m);
     },
     onStatus: (s, info) => {
@@ -903,6 +905,8 @@ async function main() {
     sun.color.setRGB(T[0], T[1], T[2]);
     sun.intensity = U.uSunIntensity.value;
     nightFill.intensity = 0.3 * night;
+    // (and the clouds' own night light: inside a layer at night the view is a dark blue-grey mist, not black)
+    clouds.cu?.uNightGlow.value.set(0.0075, 0.0090, 0.0118).multiplyScalar(night);
     acLights.update(U.uTime.value, { gearPos: st?.gear ? st.gear.pos : 0, night, camera, on: !inCockpit });
     // shadow frustum: around the orbiter (and its ground shadow), or tight around the flight deck so
     // the window frames throw crisp sun patches into the cabin
@@ -1107,7 +1111,11 @@ async function main() {
       const ra = gncViz.refAhead(st.pos, 8);
       if (ra) guideDir = enuToThree(ra.point[0], ra.point[1], ra.point[2]).sub(camera.position).normalize();
     }
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3 } : null, hudOn, inCockpit,
+    // game mode: where to fly - markers in the view (also with the HUD switched off) and on the radar scope
+    const navList = flightsim.navMarks(st);
+    const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next,
+      dist: Math.hypot(m.e - st.pos[0], m.n - st.pos[1]) })) : null;
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks } : null, hudOn, inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1119,7 +1127,11 @@ async function main() {
         spawnPanel.setVehicle(st);
         adjustPanel.setVehicle(st);
         if (frame % 15 === 0) spawnPanel.draw();
-        hud.drawMap(st.pos, st.air?.track ?? 0, A.world.runway, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null));
+        // (the game mode's small map is a radar scope: track up, targets, rain echoes - ui/hud.js _drawRadar)
+        const bc = document.body.classList;
+        const radar = flightsim.active && !bc.contains('fs-full') && !bc.contains('map-big') && !MOBILE_MQ.matches;
+        hud.drawMap(st.pos, st.air?.track ?? 0, A.world.runway, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null),
+          { radar, marks: navList, rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
       }
     }
     meds.update({

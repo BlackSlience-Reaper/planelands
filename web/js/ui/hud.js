@@ -6,6 +6,9 @@ import { enuToThree } from '../core/frames.js';
 
 const D2R = Math.PI / 180;
 const _v = new THREE.Vector3(), _p = new THREE.Vector3();
+// radar scope: the ranges it steps through by itself [m]; temporaries of drawNavMarks
+const RADAR_RANGES = [5000, 10000, 20000, 40000, 80000, 160000];
+const _nv = new THREE.Vector3(), _np = new THREE.Vector3(), _nq = new THREE.Quaternion();
 const fmt = (v, d = 0) => (v === undefined || v === null || !isFinite(v) ? '—' : v.toFixed(d));
 
 export class Hud {
@@ -20,6 +23,9 @@ export class Hud {
     this.trail = [];
     this._lastPanel = 0;
     this.mapRange = 90000;
+    this.mapAuto = true;               // radar scope: the range follows the distance to the target (until the wheel is used)
+    this._radarR = 40000;              // ... the range shown, eased toward it [m]
+    this._echo = null;                 // ... precipitation echoes: { cv, e, n, half, t }
     // the real ground on the map where the site has satellite imagery (nested levels, drawn coarse to fine over
     // the land-cover picture, which stays under the sea and wherever the imagery has no data)
     this.sat = satelliteMap(imagery, {
@@ -31,7 +37,8 @@ export class Hud {
     // wheel over the map: zoom (half-width shown, 6..180 km)
     mapCanvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.mapRange = Math.max(6000, Math.min(180000, this.mapRange * Math.exp(e.deltaY * 0.0015)));
+      if (this._radar && this.mapAuto) { this.mapAuto = false; this.mapRange = this._radarR; }
+      this.mapRange = Math.max(this._radar ? 3000 : 6000, Math.min(180000, this.mapRange * Math.exp(e.deltaY * 0.0015)));
     }, { passive: false });
     this._buildMapImage();
     this.fields = {};
@@ -84,7 +91,7 @@ export class Hud {
     if (!last || Math.hypot(pos[0] - last[0], pos[1] - last[1]) > 150) this.trail.push([pos[0], pos[1], pos[2]]);
     if (this.trail.length > 3000) this.trail.shift();
   }
-  clearTrail() { this.trail = []; this.profHist = []; }
+  clearTrail() { this.trail = []; this.profHist = []; this.mapAuto = true; }
   /** vertical-situation history, fed from every raw simulator state */
   pushProfile(state) {
     const g = state && state.gnc;
@@ -258,7 +265,8 @@ export class Hud {
   drawHud(camera, state, visible, cockpit = false, clip = null) {
     const ctx = this.ctx, W = this.cv.width, H = this.cv.height, k = this.dpr || 1;
     ctx.clearRect(0, 0, W, H);
-    if (cockpit) { this.drawOrbiterHud(camera, state, clip); return; }
+    if (cockpit) { this.drawOrbiterHud(camera, state, clip); if (state?.navMarks) this.drawNavMarks(camera, state.navMarks); return; }
+    if (state?.navMarks) this.drawNavMarks(camera, state.navMarks);
     if (!visible || !state) return;
     const proj = (dir) => {
       _p.copy(camera.position).addScaledVector(dir, 1000).project(camera);
@@ -353,6 +361,60 @@ export class Hud {
     if (state.gear && state.gear.pos > 0.95) ctx.fillText('GEAR DN', W / 2 - 28 * k, H * 0.86);
     if (state.surf && state.surf.speedbrake > 1) ctx.fillText(`SB ${fmt(state.surf.speedbrake)}%`.replace('%', '°'), W / 2 - 28 * k, H * 0.89);
     ctx.shadowBlur = 0;
+  }
+
+  // ------------------------------------------------------------------ where to fly (game mode)
+  /** marks: [{ p: THREE.Vector3 (world), name, dist [m], next }] - a labelled marker over each point; one that is
+   *  outside the view (or behind the camera) becomes an arrow at the edge of the screen pointing toward it.
+   *  next: the one to fly to now (magenta, as on an airliner's map); the others are white. */
+  drawNavMarks(camera, marks) {
+    const ctx = this.ctx, W = this.cv.width, H = this.cv.height, k = this.dpr || 1;
+    const km = (d) => (d >= 9950 ? `${Math.round(d / 1000)} km` : d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d / 10) * 10} m`);
+    ctx.save();
+    ctx.setLineDash([]); ctx.textBaseline = 'middle';
+    _nq.copy(camera.quaternion).invert();
+    for (const m of marks) {
+      const col = m.next ? '#ff8fe6' : 'rgba(255,255,255,0.92)', glow = m.next ? 'rgba(255,90,220,0.9)' : 'rgba(255,255,255,0.5)';
+      _nv.copy(m.p).sub(camera.position).applyQuaternion(_nq);          // camera frame: x right, y up, -z ahead
+      let x = 0, y = 0, off = true;
+      if (_nv.z < 0) {
+        _np.copy(m.p).project(camera);
+        x = (_np.x * 0.5 + 0.5) * W; y = (1 - (_np.y * 0.5 + 0.5)) * H;
+        off = x < W * 0.05 || x > W * 0.95 || y < H * 0.15 || y > H * 0.76;
+      }
+      const label = `${m.name}  ${km(m.dist)}`;
+      ctx.font = `600 ${13 * k}px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`;
+      const tw = ctx.measureText(label).width, ph = 22 * k, pw = tw + 18 * k;
+      const pill = (cx, cy) => {
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = 'rgba(10,14,20,0.62)'; ctx.beginPath(); ctx.roundRect(cx - pw / 2, cy - ph / 2, pw, ph, ph / 2); ctx.fill();
+        ctx.strokeStyle = m.next ? 'rgba(255,143,230,0.55)' : 'rgba(255,255,255,0.28)'; ctx.lineWidth = 1 * k; ctx.stroke();
+        ctx.fillStyle = col; ctx.textAlign = 'center'; ctx.fillText(label, cx, cy + 0.5 * k);
+      };
+      ctx.strokeStyle = col; ctx.fillStyle = col; ctx.shadowColor = glow; ctx.shadowBlur = 8 * k; ctx.lineWidth = 2 * k;
+      if (!off) {
+        // over the point: a diamond on a short stem, the label above it
+        const r = 9 * k;
+        ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x + r, y); ctx.lineTo(x, y + r); ctx.lineTo(x - r, y); ctx.closePath(); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x, y, 2 * k, 0, 2 * Math.PI); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x, y - r); ctx.lineTo(x, y - r - 12 * k); ctx.stroke();
+        pill(Math.max(pw / 2 + 6 * k, Math.min(W - pw / 2 - 6 * k, x)), y - r - 12 * k - ph / 2 - 2 * k);
+      } else {
+        // outside the view: on the edge of a box inside the screen, toward the point
+        let dx = _nv.x, dy = -_nv.y;
+        const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
+        const cx = W / 2, cy = H * 0.45, hx = W * 0.44, hy = H * 0.3;
+        const t = Math.min(hx / Math.max(Math.abs(dx), 1e-6), hy / Math.max(Math.abs(dy), 1e-6));
+        x = cx + dx * t; y = cy + dy * t;
+        const a = 13 * k, nx = -dy, ny = dx;
+        ctx.beginPath(); ctx.moveTo(x + dx * a, y + dy * a); ctx.lineTo(x - dx * a * 0.5 + nx * a * 0.8, y - dy * a * 0.5 + ny * a * 0.8);
+        ctx.lineTo(x - dx * a * 0.1, y - dy * a * 0.1); ctx.lineTo(x - dx * a * 0.5 - nx * a * 0.8, y - dy * a * 0.5 - ny * a * 0.8); ctx.closePath(); ctx.fill();
+        // the label on the inner side of the arrow
+        const lx = x - dx * (a + 8 * k + pw / 2 * Math.abs(dx)), ly = y - dy * (a + 8 * k + ph / 2);
+        pill(Math.max(pw / 2 + 6 * k, Math.min(W - pw / 2 - 6 * k, lx)), ly);
+      }
+    }
+    ctx.restore();
   }
 
   // ------------------------------------------------------------------ text panel
@@ -525,7 +587,7 @@ export class Hud {
   }
 
   // ------------------------------------------------------------------ navigation map
-  drawMap(pos, track, rwy, plan = null) {
+  drawMap(pos, track, rwy, plan = null, opts = {}) {
     // the canvas follows its CSS size (small in the game mode, enlarged to the middle of the screen as the big
     // map) at the screen's pixel density.  Drawn in logical units: 300 across for the small sizes, so they keep
     // their look, and at most 1.25 CSS px each when enlarged - the big map shows more, not just bigger
@@ -537,7 +599,9 @@ export class Hud {
     const c = this.mctx, W = cw / z, H = ch / z;
     c.setTransform(z * dpr, 0, 0, z * dpr, 0, 0);
     c.clearRect(0, 0, W, H);
+    this._radar = !!opts.radar;
     if (!this.mapImg || !pos) return;
+    if (opts.radar) { this._drawRadar(c, W, H, z * dpr, pos, track, rwy, plan, opts); return; }
     const T = this.terrain;
     const R = this.mapRange;
     // centred half way between the vehicle and the runway; zoomed in, on the vehicle
@@ -557,6 +621,24 @@ export class Hud {
         c.drawImage(lv.canvas, lx, ly, 2 * lv.half * s, 2 * lv.half * s);
       }
     }
+    this._mapOverlays(c, toPx, s, rwy, plan, pos);
+    // orbiter icon
+    const [px, py] = toPx(pos[0], pos[1]);
+    c.save(); c.translate(px, py); c.rotate(track * D2R);
+    c.fillStyle = '#ffd36a'; c.strokeStyle = '#000'; c.lineWidth = 1;
+    c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
+    c.restore();
+    // scale bar
+    const bar = [50000, 20000, 10000, 5000, 2000, 1000].find((b) => b * s <= 90) || 1000;
+    c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(8, H - 22, bar * s + 50, 16);
+    c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(12, H - 10); c.lineTo(12 + bar * s, H - 10); c.stroke();
+    c.fillStyle = '#fff'; c.font = '10px "JetBrains Mono", Consolas, monospace'; c.textAlign = 'left'; c.fillText(`${bar / 1000} km`, 16 + bar * s, H - 9);
+    c.fillText('N', W - 14, 14);
+    if (cw > 500) { c.textAlign = 'right'; c.fillStyle = 'rgba(255,255,255,0.75)'; c.fillText('滚轮缩放 · 点击或 Esc 收起', W - 10, H - 9); c.textAlign = 'left'; }
+  }
+
+  /** what both forms of the map draw over the ground picture: runway, extended centrelines, the plan, the trail */
+  _mapOverlays(c, toPx, s, rwy, plan, pos) {
     // runway
     const L = rwy.length, h = rwy.heading_deg * D2R;
     const a = toPx(-Math.sin(h) * L / 2, -Math.cos(h) * L / 2), b = toPx(Math.sin(h) * L / 2, Math.cos(h) * L / 2);
@@ -594,18 +676,125 @@ export class Hud {
       c.lineTo(...toPx(pos[0], pos[1]));
       c.stroke();
     }
-    // orbiter icon
-    const [px, py] = toPx(pos[0], pos[1]);
-    c.save(); c.translate(px, py); c.rotate(track * D2R);
-    c.fillStyle = '#ffd36a'; c.strokeStyle = '#000'; c.lineWidth = 1;
+  }
+
+  /** The small map of the game mode as a radar scope: round, track up, the vehicle in the middle.  The ground
+   *  picture (satellite imagery where the site has it) is laid translucent over the frosted glass of the panel and
+   *  fades out toward the rim; over it range rings, a sweep, precipitation echoes (opts.rain(e, n) -> 0..1) and
+   *  the targets (opts.marks: [{ e, n, name, next }]) - one beyond the range is pinned on the rim in its direction. */
+  _drawRadar(c, W, H, kpx, pos, track, rwy, plan, opts) {
+    const T = this.terrain, cx = W / 2, cy = H / 2, RP = Math.min(W, H) / 2 - 1, rot = -track * D2R;
+    const marks = opts.marks || [], tgt = marks.find((m) => m.next) || marks[0] || { e: 0, n: 0 };
+    const dT = Math.hypot(tgt.e - pos[0], tgt.n - pos[1]);
+    if (this.mapAuto) {
+      const want = RADAR_RANGES.find((r) => r * 0.8 >= dT) || RADAR_RANGES[RADAR_RANGES.length - 1];
+      this._radarR += (want - this._radarR) * 0.06;
+      if (Math.abs(want - this._radarR) < 20) this._radarR = want;
+    } else this._radarR = this.mapRange;
+    const R = this._radarR, s = RP / R;
+    const toPx = (e, n) => [(e - pos[0]) * s, -(n - pos[1]) * s];             // in the rotated frame, origin = vehicle
+    const scr = (e, n) => { const [x, y] = toPx(e, n), co = Math.cos(rot), si = Math.sin(rot); return [cx + x * co - y * si, cy + x * si + y * co]; };
+    // ---- ground picture: opaque into a buffer, faded toward the rim, then translucent onto the glass
+    const bw = c.canvas.width, bh = c.canvas.height;
+    if (!this._rcv) { this._rcv = document.createElement('canvas'); this._rctx = this._rcv.getContext('2d'); }
+    const o = this._rctx;
+    if (this._rcv.width !== bw || this._rcv.height !== bh) { this._rcv.width = bw; this._rcv.height = bh; }
+    o.setTransform(kpx, 0, 0, kpx, 0, 0); o.globalCompositeOperation = 'source-over'; o.clearRect(0, 0, W, H);
+    o.save(); o.translate(cx, cy); o.rotate(rot); o.imageSmoothingQuality = 'high';
+    const [x0, y0] = toPx(-T.extent / 2, T.extent / 2);
+    o.drawImage(this.mapImg, x0, y0, T.extent * s, T.extent * s);
+    if (this.sat) for (const lv of this.sat.levels) { const [lx, ly] = toPx(lv.e - lv.half, lv.n + lv.half); o.drawImage(lv.canvas, lx, ly, 2 * lv.half * s, 2 * lv.half * s); }
+    o.restore();
+    const fade = o.createRadialGradient(cx, cy, RP * 0.55, cx, cy, RP);
+    fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(0.75, 'rgba(0,0,0,0.8)'); fade.addColorStop(1, 'rgba(0,0,0,0.25)');
+    o.globalCompositeOperation = 'destination-in'; o.fillStyle = fade; o.beginPath(); o.arc(cx, cy, RP, 0, 2 * Math.PI); o.fill();
+    c.save(); c.globalAlpha = 0.7; c.drawImage(this._rcv, 0, 0, W, H); c.restore();
+    // ---- inside the scope, in the ground's frame: precipitation echoes, runway, plan, trail
+    c.save(); c.beginPath(); c.arc(cx, cy, RP, 0, 2 * Math.PI); c.clip();
+    c.translate(cx, cy); c.rotate(rot);
+    if (opts.rain) {
+      const now = performance.now(), E = this._echo;
+      if (!E || now - E.t > 700 || Math.abs(E.half - R * 1.25) > R * 0.2 || Math.hypot(E.e - pos[0], E.n - pos[1]) > R * 0.2) this._echo = this._rainEchoes(opts.rain, pos, R * 1.25, now, E && E.cv);
+      const e = this._echo;
+      if (e.any) { const [ex, ey] = toPx(e.e - e.half, e.n + e.half); c.globalAlpha = 0.8; c.imageSmoothingEnabled = true; c.drawImage(e.cv, ex, ey, 2 * e.half * s, 2 * e.half * s); c.globalAlpha = 1; }
+    }
+    this._mapOverlays(c, toPx, s, rwy, plan, pos);
+    c.restore();
+    // ---- the scope itself (screen frame): rings, compass rim, sweep
+    c.save();
+    const step = [500, 1000, 2000, 5000, 10000, 20000, 50000, 100000].find((d) => R / d <= 3.4) || 100000;
+    c.font = '9px "JetBrains Mono", Consolas, monospace'; c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.strokeStyle = 'rgba(255,255,255,0.2)'; c.lineWidth = 1;
+    for (let d = step; d < R * 0.97; d += step) {
+      c.beginPath(); c.arc(cx, cy, d * s, 0, 2 * Math.PI); c.stroke();
+      c.fillStyle = 'rgba(255,255,255,0.62)'; c.fillText(`${d / 1000}`, cx + d * s * 0.7071 + 2, cy - d * s * 0.7071 - 2);
+    }
+    c.strokeStyle = 'rgba(255,255,255,0.12)'; c.beginPath(); c.moveTo(cx, cy - RP); c.lineTo(cx, cy + RP); c.moveTo(cx - RP, cy); c.lineTo(cx + RP, cy); c.stroke();
+    // sweep: a soft wedge behind the turning line
+    const ang = (performance.now() / 1000 * (2 * Math.PI / 4.5)) % (2 * Math.PI);
+    if (c.createConicGradient) {
+      const g = c.createConicGradient(ang, cx, cy);
+      g.addColorStop(0, 'rgba(140,255,190,0)'); g.addColorStop(0.8, 'rgba(140,255,190,0)'); g.addColorStop(1, 'rgba(140,255,190,0.13)');
+      c.fillStyle = g; c.beginPath(); c.arc(cx, cy, RP, 0, 2 * Math.PI); c.fill();
+    }
+    c.strokeStyle = 'rgba(160,255,200,0.5)'; c.lineWidth = 1; c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(ang) * RP, cy + Math.sin(ang) * RP); c.stroke();
+    // compass rim: a tick every 30 deg, the cardinal letters, north in amber
+    c.textAlign = 'center'; c.font = '600 10px "Segoe UI", sans-serif';
+    for (let d = 0; d < 360; d += 30) {
+      const a = d * D2R + rot - Math.PI / 2, co = Math.cos(a), si = Math.sin(a), card = d % 90 === 0;
+      c.strokeStyle = 'rgba(255,255,255,0.5)'; c.lineWidth = 1; c.beginPath(); c.moveTo(cx + co * RP, cy + si * RP); c.lineTo(cx + co * (RP - (card ? 7 : 4)), cy + si * (RP - (card ? 7 : 4))); c.stroke();
+      if (card) { c.fillStyle = d === 0 ? '#ffb547' : 'rgba(255,255,255,0.8)'; c.fillText('NESW'[d / 90], cx + co * (RP - 14), cy + si * (RP - 14)); }
+    }
+    c.strokeStyle = 'rgba(255,255,255,0.3)'; c.lineWidth = 1.5; c.beginPath(); c.arc(cx, cy, RP - 0.5, 0, 2 * Math.PI); c.stroke();
+    // ---- targets
+    const km = (d) => (d >= 9950 ? `${Math.round(d / 1000)} km` : d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d / 10) * 10} m`);
+    c.font = '600 10.5px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    for (const m of marks) {
+      const col = m.next ? '#ff8fe6' : '#ffffff';
+      let [x, y] = scr(m.e, m.n);
+      const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1, far = d > RP * 0.86;
+      if (far) { x = cx + dx / d * RP * 0.84; y = cy + dy / d * RP * 0.84; }
+      c.strokeStyle = 'rgba(0,0,0,0.65)'; c.fillStyle = col; c.lineWidth = 2.5;
+      c.beginPath();
+      if (far) { const ux = dx / d, uy = dy / d; c.moveTo(x + ux * 8, y + uy * 8); c.lineTo(x - ux * 3 - uy * 5.5, y - uy * 3 + ux * 5.5); c.lineTo(x - ux * 3 + uy * 5.5, y - uy * 3 - ux * 5.5); c.closePath(); }
+      else { c.moveTo(x, y - 6); c.lineTo(x + 6, y); c.lineTo(x, y + 6); c.lineTo(x - 6, y); c.closePath(); }
+      c.stroke(); c.fill();
+      if (m.next || !far) {
+        const txt = far ? km(Math.hypot(m.e - pos[0], m.n - pos[1])) : m.name, left = x > cx + RP * 0.25;
+        const tx = far ? x - dx / d * 12 : x + (left ? -10 : 10), ty = far ? y - dy / d * 12 : y;
+        c.textAlign = far ? 'center' : left ? 'right' : 'left';
+        c.lineWidth = 3; c.strokeStyle = 'rgba(0,0,0,0.7)'; c.strokeText(txt, tx, ty); c.fillStyle = col; c.fillText(txt, tx, ty);
+      }
+    }
+    // the vehicle: always in the middle, nose up
+    c.translate(cx, cy);
+    c.fillStyle = '#ffd36a'; c.strokeStyle = 'rgba(0,0,0,0.8)'; c.lineWidth = 1;
     c.beginPath(); c.moveTo(0, -9); c.lineTo(6, 6); c.lineTo(0, 3); c.lineTo(-6, 6); c.closePath(); c.fill(); c.stroke();
     c.restore();
-    // scale bar
-    const bar = [50000, 20000, 10000, 5000, 2000, 1000].find((b) => b * s <= 90) || 1000;
-    c.fillStyle = 'rgba(0,0,0,0.5)'; c.fillRect(8, H - 22, bar * s + 50, 16);
-    c.strokeStyle = '#fff'; c.lineWidth = 1; c.beginPath(); c.moveTo(12, H - 10); c.lineTo(12 + bar * s, H - 10); c.stroke();
-    c.fillStyle = '#fff'; c.font = '10px "JetBrains Mono", Consolas, monospace'; c.textAlign = 'left'; c.fillText(`${bar / 1000} km`, 16 + bar * s, H - 9);
-    c.fillText('N', W - 14, 14);
-    if (cw > 500) { c.textAlign = 'right'; c.fillStyle = 'rgba(255,255,255,0.75)'; c.fillText('滚轮缩放 · 点击或 Esc 收起', W - 10, H - 9); c.textAlign = 'left'; }
+    // the distance to the target on the lower rim (with its name while it is only a pin on the rim)
+    c.save();
+    c.font = '600 10px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const foot = marks.length ? (dT * s > RP * 0.86 ? `${tgt.name} ${km(dT)}` : km(dT)) : `半径 ${Math.round(R / 1000)} km`;
+    const fw = c.measureText(foot).width + 14;
+    c.fillStyle = 'rgba(10,14,20,0.6)'; c.beginPath(); c.roundRect(cx - fw / 2, cy + RP * 0.62 - 8, fw, 16, 8); c.fill();
+    c.fillStyle = marks.length && tgt.next ? '#ff8fe6' : 'rgba(255,255,255,0.9)'; c.fillText(foot, cx, cy + RP * 0.62 + 0.5);
+    c.restore();
+  }
+
+  /** precipitation as radar echoes: a coarse grid around (pos), green -> yellow -> red with the rain rate */
+  _rainEchoes(rain, pos, half, t, cv) {
+    const N = 36;
+    if (!cv) { cv = document.createElement('canvas'); cv.width = cv.height = N; }
+    const g = cv.getContext('2d'), img = g.createImageData(N, N), px = img.data;
+    let any = false;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const v = rain(pos[0] - half + (i + 0.5) / N * 2 * half, pos[1] + half - (j + 0.5) / N * 2 * half);
+      if (!(v > 0.04)) continue;
+      any = true;
+      const o = (j * N + i) * 4, u = Math.min(1, v);
+      px[o] = u < 0.45 ? 60 : 255; px[o + 1] = u < 0.75 ? 230 - (u < 0.45 ? 0 : 60) : 70; px[o + 2] = u < 0.45 ? 110 : 40; px[o + 3] = Math.round(90 + 150 * u);
+    }
+    g.putImageData(img, 0, 0);
+    return { cv, e: pos[0], n: pos[1], half, t, any };
   }
 }

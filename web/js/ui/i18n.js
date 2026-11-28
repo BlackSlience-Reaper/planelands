@@ -158,6 +158,8 @@ const RULES = [
   [/established on final approach/, '已建立五边进近'],
   [/^phase (\S+) \/ (\S*)\s+\(h (\d+) m, (\d+) KEAS\)/, '阶段 $1 / $2（高度 $3 m，$4 KEAS）'],
   [/gear down at (\d+) m/, '放下起落架（离地 $1 m）'],
+  [/^gear down \(automatic, the lever was still up\)/, '你还没放起落架，系统替你放下了'],
+  [/^gear down \(automatic\)/, '起落架已自动放下'],
   [/^final flare at (\d+) ft, sink ([\d.]+) fps, (\d+) KEAS/, '最终拉平：离地 $1 ft，下沉率 $2 ft/s，当量空速 $3 kt'],
   [/^HAC switch: RWY(\d+) (right|left) HAC -> RWY(\d+) (right|left) HAC \(/, (m, r0, s0, r1, s1) => `改选进场：RWY${r0} ${s0 === 'right' ? '右' : '左'}侧 HAC → RWY${r1} ${s1 === 'right' ? '右' : '左'}侧 HAC（`],
   [/current plan out of the energy band/, '原方案已超出能量带'],

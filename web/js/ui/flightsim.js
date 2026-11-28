@@ -84,7 +84,7 @@ export const FUELS = [
 // how much the simulator helps and how strictly it judges (sim/simulator.py ASSIST, sim/scoring.py BANDS)
 export const DIFFICULTIES = [
   { id: 'easy', name: '轻松', desc: '辅助驾驶：松开杆时飞机自己贴向飞行指引，你随时可以压杆修正；起落架和减速板自动；评分宽松，机体更耐摔' },
-  { id: 'normal', name: '标准', desc: '全手动操纵；评分和机体强度比真实标准宽一些' },
+  { id: 'normal', name: '标准', desc: '手动操纵，带保护：指令明显偏离飞行指引时，松开杆系统会把飞机带回指引附近；减速板默认自动，忘了放起落架会替你放；评分和机体强度比真实标准宽一些' },
   { id: 'real', name: '真实', desc: '全手动；按轨道器的真实着陆指标评分（下沉率 ≤ 1 m/s、接地点 300–1100 m……）' },
 ];
 
@@ -921,9 +921,11 @@ export class FlightSim {
     // the autopilot channels start at the Orbiter's defaults with every flight (the simulator resets them)
     this.link.send({ type: 'sim', action: 'reset', ...route, mode: 'MANUAL', systems: { preset: this.fuel, minutes },
       incidents: { level: this._lesson ? 'off' : this.incLevel },
-      // the lesson teaches the handling itself: no assistance there, but not the strict judging either
-      difficulty: this._lesson ? 'normal' : this.difficulty,
-      ...(!this._lesson && this.difficulty === 'easy' ? { axis: { sb: 'AUTO' } } : {}) });
+      // the lesson teaches the handling itself: no assistance there (assist: false), but not the strict judging either
+      difficulty: this._lesson ? 'normal' : this.difficulty, assist: !this._lesson,
+      // the speedbrake starts on the autopilot except on the strict level (the Orbiter flew its approaches
+      // that way; left closed by a pilot busy with the stick, the approach ends 80 kt fast)
+      ...(!this._lesson && this.difficulty !== 'real' ? { axis: { sb: 'AUTO' } } : {}) });
     // the systems panel comes up by itself when there is something to manage
     document.body.classList.toggle('fs-sys', this.fuel !== 'nominal');
     this.link.send({ type: 'sim', action: 'resume' });
@@ -1118,8 +1120,11 @@ export class FlightSim {
     if (thrMan && isFinite(fd.throttle)) { const d = fd.throttle - (p.lever ?? 0); if (d > 0.08) out.push(`加油门 ${k('=')}`); else if (d < -0.08) out.push(`收油门 ${k('-')}`); }
     const cmd = st.cmd || {};
     const dB = wrap180(fd.bank - (cmd.bank ?? 0)), dA = fd.alpha - (cmd.alpha ?? fd.alpha);
-    if (ax.roll !== 'AUTO') { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
-    if (ax.pitch !== 'AUTO') { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
+    // (a channel the 'normal' level's safety net is bringing back right now needs no stick: say that instead)
+    const cal = st.assist || [];
+    if (cal[0] || cal[1]) out.push(`<span class="hot">偏离指引较多，系统正在帮你带回${cal[0] && cal[1] ? '' : cal[0] ? '（俯仰）' : '（倾侧）'}</span>`);
+    if (ax.roll !== 'AUTO' && !cal[1]) { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
+    if (ax.pitch !== 'AUTO' && !cal[0]) { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
     return (out.length ? out.join(' · ') + ' — ' : '') + `<span class="ok">${goal}</span>`;
   }
   /** flight-director column of the throttle (in place of the speedbrake before the cut) */
@@ -1349,8 +1354,10 @@ export class FlightSim {
   _chips(st, inp, manual) {
     const gear = st.gear || {}, c = this.chips;
     const set = (el, text, cls) => { if (el._t !== text) { el._t = text; el.textContent = text; } if (el._c !== cls) { el._c = cls; el.className = cls; } };
-    // 'easy' flies with the follow assistance (sim ASSIST): say so where the mode is shown
-    set(c.mode, manual ? (this.difficulty === 'easy' && !this._lesson ? '手动·辅助' : '手动') : '全自动', manual ? 'on' : 'auto');
+    // 'easy' flies with the follow assistance (sim ASSIST): say so where the mode is shown; 'normal' only while
+    // its safety net is bringing a command back to the director (st.assist)
+    const cal = manual && (st.assist?.[0] || st.assist?.[1]);
+    set(c.mode, manual ? (cal ? '手动·校准中' : this.difficulty === 'easy' && !this._lesson ? '手动·辅助' : '手动') : '全自动', manual ? (cal ? 'auto' : 'on') : 'auto');
     // autopilot channels: in mode AUTO every channel is flown by the guidance whatever its switch says
     for (const x of AXES) {
       const b = this.axisBtns[x.id], v = st.axis?.[x.id] ?? (x.id === 'bf' ? 'AUTO' : x.man), auto = !manual || v === 'AUTO';
@@ -1436,14 +1443,40 @@ export class FlightSim {
     if (g.phase === 'PLAN') out.push('制导规划中，先保持滑翔');
     // channels the autopilot holds are not the pilot's to correct
     const dB = wrap180(fd.bank - (cmd.bank ?? 0)), dA = fd.alpha - (cmd.alpha ?? fd.alpha);
-    if (ax.roll !== 'AUTO') { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
-    if (ax.pitch !== 'AUTO') { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
+    // (a channel the 'normal' level's safety net is bringing back right now needs no stick: say that instead)
+    const cal = st.assist || [];
+    if (cal[0] || cal[1]) out.push(`<span class="hot">偏离指引较多，系统正在帮你带回${cal[0] && cal[1] ? '' : cal[0] ? '（俯仰）' : '（倾侧）'}</span>`);
+    if (ax.roll !== 'AUTO' && !cal[1]) { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
+    if (ax.pitch !== 'AUTO' && !cal[0]) { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
     const dS = (fd.speedbrake - (st.surf?.speedbrake ?? 0)) / SB_MAX;
     if (ax.sb !== 'AUTO') { if (dS > 0.18) out.push(`开减速板 ${k('X')}`); else if (dS < -0.18) out.push(`收减速板 ${k('Z')}`); }
     if (/FLARE/.test(g.sub || '') && !out.length && ax.pitch !== 'AUTO') out.push('拉平：轻轻带杆，让下沉率降到 1 m/s 以内');
     const held = AXES.filter((x) => x.id !== 'bf' && ax[x.id] === 'AUTO').map((x) => x.name);
     if (!out.length && held.length) return `<span class="ok">${held.join('、')}由自动驾驶飞</span>，其余跟上指引`;
     return out.join(' · ') || '<span class="ok">跟上指引了，保持</span>';
+  }
+
+  // ------------------------------------------------------------------ where to fly
+  /** The targets of this flight for the HUD markers and the radar scope (ui/hud.js): [{ e, n, h, name, next }] in
+   *  the site frame [m], next = the one to fly to now.  Always the destination runway; in a jet ferry that is
+   *  still under power also the en-route point its guidance steers to (the gate on the extended centreline, or
+   *  the fix beyond it).  Nothing on the ground after landing and on short final, where the runway is the view. */
+  navMarks(st) {
+    if (!this.active || !st || !this.world?.runway) return null;
+    if (st.status !== 'FLIGHT' && st.status !== 'TAKEOFF') return null;
+    const rw = this.world.runway, d = Math.hypot(st.pos[0], st.pos[1]);
+    const end = st.gnc?.rwy || st.pw?.dest || '';
+    const out = [];
+    const tel = st.pw && !st.pw.glide ? st.pw.tel : null;
+    const wp = tel && (tel.wp || (tel.phase === 'ENROUTE' || tel.phase === 'CLIMB' || tel.phase === 'ORBIT' ? tel.gate : null));
+    if (wp) {
+      const gate = tel.gate && Math.hypot(wp[0] - tel.gate[0], wp[1] - tel.gate[1]) < 50;
+      out.push({ e: wp[0], n: wp[1], h: tel.target?.alt ?? st.pos[2], name: tel.phase === 'ORBIT' ? '入口点 · 盘旋爬升' : gate ? '入口点' : '转弯点', next: true });
+    }
+    if (d > 3000 || (st.air?.agl ?? 0) > 600) {
+      out.push({ e: 0, n: 0, h: rw.elevation || 0, name: `${this.site.short_zh || this.site.name_zh || '目的地'}${end ? ` ${end} 号跑道` : ''}`, next: !wp });
+    }
+    return out.length ? out : null;
   }
 
   // ------------------------------------------------------------------ flight director instrument

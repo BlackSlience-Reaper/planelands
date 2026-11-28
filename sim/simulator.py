@@ -49,13 +49,21 @@ def _default_field():
 #   follow    hands off the stick, the pilot's alpha / bank command eases onto the flight director:
 #             (gain 1/s, alpha rate limit deg/s, bank rate limit deg/s).  The pilot overrides it by holding
 #             the stick.  Quick enough to fly the pull-up and the flare without help (a little late and firm)
-#   auto_gear the gear comes down by itself when the guidance calls for it
+#   catch     with it the follow is only a safety net: (out, back) per channel, alpha then bank [deg].  Nothing
+#             happens while the command is within `out` of the director - the pilot flies; once it is further
+#             off (and the stick is centred) it is brought back to within `back`, then the pilot has it again.
+#             Both shrink to 40 % between 600 and 100 m above the ground: an error that costs a little height
+#             up high is a hard landing in the pre-flare and the flare
+#   auto_gear the gear comes down by itself this many seconds after the guidance called for it (None: never)
 #   collapse  touchdown sink rate that breaks the gear [m/s]
 #   damage    scale of all airframe-health losses
+# A reset with "assist": false flies the level without follow / catch / auto_gear (the lesson: its judging
+# and airframe, but the handling as it is).
 ASSIST = {
-    "easy": {"follow": (2.5, 4.0, 14.0), "auto_gear": True, "collapse": 9.0, "damage": 0.4},
-    "normal": {"follow": None, "auto_gear": False, "collapse": 7.5, "damage": 0.7},
-    "real": {"follow": None, "auto_gear": False, "collapse": 6.0, "damage": 1.0},
+    "easy": {"follow": (2.5, 4.0, 14.0), "catch": None, "auto_gear": 0.0, "collapse": 9.0, "damage": 0.4},
+    "normal": {"follow": (2.5, 4.0, 14.0), "catch": ((2.5, 0.8), (12.0, 4.0)), "auto_gear": 3.0, "collapse": 7.5,
+               "damage": 0.7},
+    "real": {"follow": None, "catch": None, "auto_gear": None, "collapse": 6.0, "damage": 1.0},
 }
 
 AXIS_DEFAULT = {"pitch": "CSS", "roll": "CSS", "sb": "MAN", "bf": "AUTO", "thr": "MAN"}
@@ -112,6 +120,11 @@ class Simulator:
         self._spawn_ends = runway_ends(self.geo.world)
         self.rwy_only = None                        # destination runway end chosen by the pilot (None: guidance picks)
         self.difficulty = "real"                    # manual-flight assistance and judging (ASSIST), set with a reset
+        self.assist = True                          # False: the level's judging without its piloting help
+        self.catching = [False, False]              # ASSIST catch: alpha / bank is being brought back (hysteresis)
+        self.assisting = [False, False]             # ... and the command was moved for the pilot in this step
+        self._gear_wait = 0.0                       # ASSIST auto_gear: time since the unanswered gear call [s]
+        self._gear_auto = False                     # ... the gear was lowered for the pilot, lever not yet adopted
         self.guidance_name = guidance
         self.guidance = REGISTRY[guidance](self.gctx)
         self.rng = np.random.default_rng(seed)
@@ -254,6 +267,8 @@ class Simulator:
         self.gcmd = GuidanceCommand(alpha_deg=init.alpha_deg, gear_down=init.gear_down)
         self.man_alpha = init.alpha_deg * D2R
         self.man_mu = 0.0
+        self.catching, self.assisting = [False, False], [False, False]
+        self._gear_wait, self._gear_auto = 0.0, False
         self.last_Fb = np.zeros(3)
         self.last_Mg = np.zeros(3)
         self.last_aero = None
@@ -600,16 +615,33 @@ class Simulator:
             # no alpha protection in manual flight: the pilot can pull the wing past its lift maximum
             self.man_alpha = float(np.clip(self.man_alpha + m["pitch"] * 5.0 * D2R * dt, -2.0 * D2R, 40.0 * D2R))
             self.man_mu = float(np.clip(wrap(self.man_mu + m["roll"] * 15.0 * D2R * dt), -80 * D2R, 80 * D2R))
-            fol = ASSIST[self.difficulty]["follow"]
+            A = ASSIST[self.difficulty if self.assist else "real"]
+            fol, cat = A["follow"], A["catch"]
+            self.assisting = [False, False]
             # (also in a powered flight, onto the powered guidance's director - only not on the take-off run)
             if fol is not None and not on_ground and self.status != "TAKEOFF":
-                # assisted flying: with the stick centred the command drifts onto the flight director
+                # assisted flying: with the stick centred the command drifts onto the flight director -
+                # always (follow alone), or only while it is clearly off it (catch)
                 k, ra, rb = fol
-                if abs(m["pitch"]) < 0.05:
-                    a_fd = min(g.alpha_deg * D2R, math.radians(float(self._spawn_pm.alpha_max(o["mach"])) + 1.5))
-                    self.man_alpha += float(np.clip(k * (a_fd - self.man_alpha), -ra * D2R, ra * D2R)) * dt
-                if abs(m["roll"]) < 0.05:
-                    self.man_mu += float(np.clip(k * wrap(g.bank_deg * D2R - self.man_mu), -rb * D2R, rb * D2R)) * dt
+                a_fd = min(g.alpha_deg * D2R, math.radians(float(self._spawn_pm.alpha_max(o["mach"])) + 1.5))
+                ea, eb = a_fd - self.man_alpha, wrap(g.bank_deg * D2R - self.man_mu)
+                go = [True, True]
+                if cat is not None:
+                    near = 0.4 + 0.6 * float(np.clip((o["agl"] - 100.0) / 500.0, 0.0, 1.0))
+                    for i, e in enumerate((ea, eb)):
+                        out, back = cat[i]
+                        self.catching[i] = abs(e) > (back if self.catching[i] else out) * near * D2R
+                    go = list(self.catching)
+                go = [go[0] and abs(m["pitch"]) < 0.05 and ax["pitch"] != "AUTO",
+                      go[1] and abs(m["roll"]) < 0.05 and ax["roll"] != "AUTO"]
+                if go[0]:
+                    self.man_alpha += float(np.clip(k * ea, -ra * D2R, ra * D2R)) * dt
+                if go[1]:
+                    self.man_mu += float(np.clip(k * eb, -rb * D2R, rb * D2R)) * dt
+                if cat is not None:
+                    self.assisting = go
+            else:
+                self.catching = [False, False]
             cmd = dict(alpha=self.man_alpha, bank=self.man_mu, beta=m["yaw"] * 4.0 * D2R,
                        sb=m["speedbrake"] * self.geo.limits["speedbrake"][1],
                        steer=m["yaw"] * 10.0 * D2R,
@@ -635,9 +667,21 @@ class Simulator:
                 self.man_alpha = o["alpha"]
                 self.man_mu = 0.0
             # (a powered flight: only once its glide has begun - the climb-out retracts the gear on purpose)
-            if ASSIST[self.difficulty]["auto_gear"] and g.gear_down and not m["gear"] and not on_ground                     and not self._pw_flying():
-                m["gear"] = True            # a forgotten gear lever ends the flight: the easy level lowers it in time
-                self.event("info", "gear down (automatic)")
+            ag = A["auto_gear"]
+            if ag is not None and g.gear_down and not m["gear"] and not on_ground and not self._pw_flying():
+                # a forgotten gear lever ends the flight: lowered for the pilot - at once on the easy level,
+                # after a few seconds without an answer on the next.  The client's lever follows the event;
+                # until it does its control messages still say "up", which the latch overrides
+                self._gear_wait += dt
+                if self._gear_auto or self._gear_wait >= ag:
+                    m["gear"] = True
+                    if not self._gear_auto:
+                        self._gear_auto = True
+                        self.event("info", "gear down (automatic)" if ag <= 0.0 else "gear down (automatic, the lever was still up)")
+            else:
+                self._gear_wait = 0.0
+                if m["gear"]:
+                    self._gear_auto = False
             self.gear.cmd_down = m["gear"] or (self.gear.cmd_down and on_ground)
             self.brakes = m["brakes"]
             self.chute_cmd = m["chute"]
@@ -1531,6 +1575,8 @@ class Simulator:
             "inc": self.inc.telemetry(),
             # per-channel autopilot switches (consulted in MANUAL only) and the hand-set body flap [deg]
             "axis": dict(self.axis), "bf_man": self.bf_man * R2D,
+            # ASSIST catch at work: the pitch / roll command is being brought back to the director right now
+            "assist": list(self.assisting) if self.mode == "MANUAL" else [False, False],
             # envelope warnings (sim/envelope.py): overspeed, stall, stall margin, low-speed band
             "warn": self.envelope.out,
             "env": {"wind": self.wind.speed, "dir": self.wind.dir_from, "turb": self.wind.intensity,
@@ -1610,6 +1656,7 @@ class Simulator:
                 rwy = str(msg.get("rwy"))
                 self.rwy_only = rwy if rwy in self._spawn_ends else None
                 self.difficulty = msg.get("difficulty") if msg.get("difficulty") in ASSIST else "real"
+                self.assist = msg.get("assist") is not False
                 self.inc.damage_scale = ASSIST[self.difficulty]["damage"]
                 if isinstance(msg.get("powered"), dict):
                     # jet ferry: at rest on a departure runway, engines at idle (sim/engines.py)

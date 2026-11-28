@@ -719,7 +719,12 @@ body.flightsim:not(.fs-full) #flow-legend { display: none; }
 /* two views are enough to fly with (outside / flight deck); the other cameras and the MEDS windows come back with Tab */
 body.flightsim:not(.fs-full):not(.replay) .cams button:not([data-cam="chase"]):not([data-cam="cockpit"]),
 body.flightsim:not(.fs-full) .meds-dock { display: none; }
+/* the small map of the game mode is a radar scope (ui/hud.js _drawRadar): a round pane of frosted glass, the
+   ground picture translucent on it */
 body.flightsim:not(.fs-full) #map { width: 220px; height: 176px; bottom: 12px; }
+body.flightsim:not(.fs-full):not(.map-big) #map { width: 236px; height: 236px; border-radius: 50%;
+  background: rgba(18, 24, 32, 0.34); backdrop-filter: blur(22px) saturate(170%); -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.22); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 26px rgba(120, 200, 255, 0.06); }
 body.flightsim:not(.fs-full) #fs-help { left: 12px; }
 
 /* ---- systems: APU fuel / hydraulics, propellant tanks, CG, surfaces (T shows / hides it; it comes up by itself

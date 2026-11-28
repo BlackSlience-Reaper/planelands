@@ -31,6 +31,9 @@ uniform float uMaxDist;
 uniform float uCloudExt;
 uniform float uAmbient;
 uniform float uSilver;
+// night: what a cloud scatters besides the moon's direct light and the sky's share of it (both vanish inside a
+// layer and under an overcast, which left the view from inside a cloud pure black) - a dim blue-grey of its own
+uniform vec3 uNightGlow;
 
 // rain-shaft medium below the cloud base: broad curtains with fine vertical streaks falling with the rain
 float rainDensity(vec3 p, float h){
@@ -129,7 +132,7 @@ void main(){
         }
         float powder = 1.0 - 0.75 * exp(-sigma * 120.0);
         vec3 Ls = sunCol * sc * powder;
-        vec3 amb = (irrUp * (0.25 + 0.75 * smoothstep(0.0, 1.0, hf)) + irrDn * 0.35 * (1.0 - hf)) * (uAmbient / (2.0 * PI));
+        vec3 amb = (irrUp * (0.25 + 0.75 * smoothstep(0.0, 1.0, hf)) + irrDn * 0.35 * (1.0 - hf)) * (uAmbient / (2.0 * PI)) + uNightGlow;
         // lightning inside / near the cloud lights it from within (scattered, softened by the cloud depth)
         vec3 Lf = flashLightOcc(p);         // through the cloud between the flash and p
         vec3 S = (Ls + amb + Lf) * sigma;
@@ -165,7 +168,7 @@ void main(){
     if (r1 > r0 && r0 >= 0.0){
       const int NR = 26;
       float L = r1 - r0;
-      vec3 ambR = (irrUp * 0.6 + irrDn * 0.3) * (uAmbient / (2.0 * PI));
+      vec3 ambR = (irrUp * 0.6 + irrDn * 0.3) * (uAmbient / (2.0 * PI)) + uNightGlow * 0.6;
       float phR = hg(cosT, 0.55) * 0.6 + 0.4 / (4.0 * PI);
       for (int i = 0; i < NR; i++){
         float u = (float(i) + jitter) / float(NR);
@@ -265,6 +268,7 @@ export class Clouds {
       uCloudExt: { value: 0.045 },
       uAmbient: { value: 1.0 },
       uSilver: { value: 1.0 },
+      uNightGlow: { value: new THREE.Vector3() },
     };
     this.cu = cu;
     this.march = new FullscreenPass(MARCH_FS, { ...uniforms, ...cu }, { outputs: 2 });
