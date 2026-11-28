@@ -443,6 +443,15 @@ body.ui-hidden #fs-panel { display: none; }
 .fs-info b { color: var(--text); font-weight: 500; }
 .fs-btns { display: flex; gap: 4px; }
 .fs-btns button { flex: 1; padding: 6px 4px; white-space: nowrap; }
+/* folded to one line - mode, levers, cue - by default in the flight deck, where the full panel sits on the MDUs
+   (flightsim.js _syncFold); the button at its right end folds / unfolds it */
+.fs-foldbtn { flex: none; align-self: stretch; width: 20px; padding: 0; font-size: 10px; line-height: 1; color: var(--dim); }
+body.fs-fold #fs-panel { align-items: center; gap: 8px; padding: 5px 6px 5px 8px; }
+body.fs-fold #fs-fd, body.fs-fold .fs-axes button, body.fs-fold .fs-read, body.fs-fold .fs-info, body.fs-fold .fs-btns { display: none; }
+body.fs-fold .fs-side { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; width: auto; }
+body.fs-fold .fs-side > * { flex: none; }
+body.fs-fold .fs-cue { min-height: 0; min-width: 190px; max-width: 360px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.fs-fold .fs-foldbtn { align-self: center; height: 24px; }
 @keyframes fsblink { to { visibility: hidden; } }
 
 /* key help */
@@ -628,7 +637,7 @@ body.flightsim.fs-sys:not(.fs-full) #fs-help { left: 286px; }
 @media (max-width: 760px), (pointer: coarse) and (max-height: 540px) {
   #btn-flightsim { margin-left: 0; padding: 8px 12px; }
   #fs-panel { left: var(--sl); right: var(--sr); bottom: auto; top: calc(var(--st) + 100px); transform: none; padding: 8px 10px; }
-  #fs-fd, #fs-help, .fs-info { display: none !important; }
+  #fs-fd, #fs-help, .fs-info, .fs-foldbtn { display: none !important; }
   .fs-side { width: auto; flex: 1; }
   #fs-alert { top: calc(var(--st) + 200px); flex-direction: column; align-items: center; }
   .fs-cards { grid-template-columns: repeat(2, 1fr); }

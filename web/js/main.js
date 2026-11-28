@@ -190,8 +190,15 @@ async function main() {
 
   // ------------------------------------------------------------------ render targets / resize
   let sceneRT = null;
-  // phones / small touch screens start on the low preset (volumetric clouds are fill-rate heavy)
-  let quality = 'low', renderScale = 1.0;
+  // quality preset: the player's last choice (remembered).  A first visit starts on 'high' and steps down while
+  // the frame rate does not hold (the probe before the frame loop); phones / small touch screens start on 'low'
+  // without a probe (volumetric clouds are fill-rate heavy)
+  let quality = localStorage.getItem('pl.quality'), renderScale = 1.0;
+  let qProbe = null;
+  if (!QUALITY[quality]) {
+    quality = MOBILE_MQ.matches ? 'low' : 'high';
+    if (!MOBILE_MQ.matches) qProbe = { t0: 0, ms: [], gaps: 0 };
+  }
   $('#csteps').value = QUALITY[quality].steps; $('#csteps-o').textContent = QUALITY[quality].steps;
   document.querySelectorAll('#q-seg button').forEach((x) => x.classList.toggle('on', x.dataset.q === quality));
   const settings = { exposureEV: 0, bloom: 0.06, showHud: false, showTrail: true, showForces: false };
@@ -452,12 +459,15 @@ async function main() {
     if (mode === 'MANUAL' && MOBILE_MQ.matches) openSheet(null);
   }
   document.querySelectorAll('#mode-seg button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
-  document.querySelectorAll('#q-seg button').forEach((b) => b.addEventListener('click', () => {
-    quality = b.dataset.q;
-    document.querySelectorAll('#q-seg button').forEach((x) => x.classList.toggle('on', x === b));
-    $('#csteps').value = QUALITY[quality].steps; $('#csteps-o').textContent = QUALITY[quality].steps;
+  function setQuality(q, remember = true) {
+    quality = q;
+    document.querySelectorAll('#q-seg button').forEach((x) => x.classList.toggle('on', x.dataset.q === q));
+    $('#csteps').value = QUALITY[q].steps; $('#csteps-o').textContent = QUALITY[q].steps;
+    if (remember) localStorage.setItem('pl.quality', q);
     resize();
-  }));
+  }
+  // a preset picked by hand ends the first-visit probe: the player's choice stands
+  document.querySelectorAll('#q-seg button').forEach((b) => b.addEventListener('click', () => { qProbe = null; setQuality(b.dataset.q); }));
   const PRESETS = {
     fair: { cbase: 1500, cthick: 1300, ccov: 0.30, cdens: 0.9, ctype: 0.5, cirrus: 0.35, rain: 0, lightning: 0, cell: false },
     scattered: { cbase: 1600, cthick: 2200, ccov: 0.48, cdens: 1.0, ctype: 0.55, cirrus: 0.55, rain: 0, lightning: 0, cell: false },
@@ -741,10 +751,37 @@ async function main() {
   $('#fpscap').value = String(fpsCap);
   $('#fpscap').addEventListener('change', (e) => { fpsCap = +e.target.value; localStorage.setItem('pl.fpscap', String(fpsCap)); });
 
+  // first visit (no remembered preset): keep 'high' only if this machine holds the frame rate on it, otherwise
+  // step down to 'med', then 'low'.  Judged by the median frame interval over about 2 s, after 1.5 s for the
+  // shader compiles and uploads of a new preset to settle, with the frame-rate cap out of the way.  A long gap
+  // (hidden tab, minimised window: the browser stops the frames) says nothing about the GPU and starts over;
+  // a page that never gets a run of frames together ends on 'low'
+  const Q_NAME = { low: '低', med: '中', high: '高', ultra: '极高' };
+  function probeQuality(now, ms) {
+    const p = qProbe;
+    const settle = (q) => {          // the preset the probe ends on: remembered from here on
+      qProbe = null;
+      if (q !== quality) setQuality(q); else localStorage.setItem('pl.quality', q);
+      if (q !== 'high') toast(`帧率不足，画质预设已自动调到“${Q_NAME[q]}”，可以在右侧面板的“画质”页更改`, 'info', 6000);
+    };
+    if (!p.t0 || document.hidden || ms > 500) {
+      if (p.t0 && ++p.gaps > 6) settle('low'); else { p.t0 = now; p.ms.length = 0; }
+      return;
+    }
+    if (now - p.t0 < 1500) return;
+    p.ms.push(ms);
+    if (p.ms.length < 120 && now - p.t0 < 4000) return;
+    const med = p.ms.sort((a, b) => a - b)[p.ms.length >> 1];
+    if (1000 / med >= 45) settle(quality);
+    else if (quality === 'high') { setQuality('med', false); p.t0 = now; p.ms.length = 0; }
+    else settle('low');
+  }
+
   function loop() {
     requestAnimationFrame(loop);
     const now = performance.now();
-    if (fpsCap > 0 && now - last < 1000 / fpsCap - 1.5) return;
+    if (fpsCap > 0 && !qProbe && now - last < 1000 / fpsCap - 1.5) return;
+    if (qProbe) probeQuality(now, now - last);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     fpsAcc += dt; fpsN++;

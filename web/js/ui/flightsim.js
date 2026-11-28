@@ -42,6 +42,8 @@ export function departures(site) {
 const ENV_RWY_HDG = 330;
 const COMPASS = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'];
 const MAP_PX = 320;                  // route map side (CSS px)
+// the phone layout of style.css (the same query as main.js MOBILE_MQ)
+const PHONE_MQ = matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 540px)');
 
 /** lat / lon (deg) -> E / N (m) around geo: azimuthal equidistant on the local Gaussian sphere, the projection
  *  the real-terrain world is built with (worldgen/realsite.py), so a place lands on its own terrain */
@@ -382,6 +384,12 @@ export class FlightSim {
     if (!DIFFICULTIES.some((d) => d.id === this.difficulty)) this.difficulty = 'easy';
     this._lesson = false;              // the tutorial's flights: never any incidents
     this.cockpit = false;              // camera in the flight deck (main.js passes it every frame)
+    // the flight panel folded to one line (mode, levers, cue): by default in the flight deck, where the full panel
+    // would sit on the MDUs and the HUD already shows what its flight director and read-outs do; the player's own
+    // choice is remembered per view (in the flight deck / outside).  null = that default
+    const lsFold = (k) => ({ 1: true, 0: false }[localStorage.getItem('pl.fs.fold.' + k)] ?? null);
+    this.fold = { in: lsFold('in'), out: lsFold('out') };
+    this._fold = null;
     this._incLast = -1; this._crackSeed = null;
     this.view = localStorage.getItem('pl.fs.view') || 'chase';
     this.audio = new WarnAudio();
@@ -425,6 +433,7 @@ export class FlightSim {
             <button data-a="restart" title="R">重飞</button><button data-a="menu">换航线</button><button data-a="exit">退出</button>
           </div>
         </div>
+        <button data-a="fold" class="fs-foldbtn"></button>
       </div>
       <div id="fs-sys" class="glass">
         <h3>系统 <span class="dim">APU · 液压 · 油舱</span><em id="fs-sys-hyd"></em></h3>
@@ -499,6 +508,7 @@ export class FlightSim {
     this.el.crack = q('#fs-crack'); this.el.impact = q('#fs-impact');
     addEventListener('resize', () => { if (this._crackSeed !== null) this._drawCrack(this._crackSeed, this._crackPt); });
     this.modeBtn = q('.fs-btns [data-a="mode"]');
+    this.foldBtn = q('.fs-foldbtn');
     this.sysBtn = q('.fs-sysbtn');
     const dpr = Math.min(devicePixelRatio || 1, 2);
     this.el.fd.width = 344 * dpr; this.el.fd.height = 118 * dpr; this.fdDpr = dpr;
@@ -533,6 +543,7 @@ export class FlightSim {
       else if (a === 'help') this.toggleHelp();
       else if (a === 'mode') this.toggleMode();
       else if (a === 'sys') document.body.classList.toggle('fs-sys');
+      else if (a === 'fold') this.toggleFold();
       else if (a === 'closescore') this.el.score.classList.remove('on');
       b.blur();
     });
@@ -583,6 +594,22 @@ export class FlightSim {
   open() { this.el.score.classList.remove('on'); this.el.start.classList.add('on'); this._checkKey = ''; this._syncDialog(); }
   close() { this.el.start.classList.remove('on'); }
   toggleHelp(on) { this.el.help.classList.toggle('on', on); }
+  /** fold / unfold the flight panel in the view flown now (remembered for that view) */
+  toggleFold() {
+    const k = this.cockpit ? 'in' : 'out';
+    this.fold[k] = !this._fold;
+    localStorage.setItem('pl.fs.fold.' + k, this.fold[k] ? '1' : '0');
+  }
+  /** per frame: the panel's shape for this view.  The lesson spotlights parts of the full panel, and the phone
+   *  layout has its own compact panel: both stay unfolded */
+  _syncFold(cockpit) {
+    const fold = !this._lesson && !PHONE_MQ.matches && (this.fold[cockpit ? 'in' : 'out'] ?? cockpit);
+    if (fold === this._fold) return;
+    this._fold = fold;
+    document.body.classList.toggle('fs-fold', fold);
+    this.foldBtn.textContent = fold ? '▴' : '▾';
+    this.foldBtn.title = fold ? '展开面板（飞行指引、读数、按钮）' : '收成一行，不挡仪表和视野';
+  }
 
   // ------------------------------------------------------------------ route
   _dep() { return this.deps.find((d) => d.id === this.from) || this.deps[0]; }
@@ -862,7 +889,8 @@ export class FlightSim {
   exit() {
     if (!this.active) return;
     this.active = false;
-    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys');
+    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold');
+    this._fold = null;
     this.button.classList.remove('on');
     this.el.score.classList.remove('on'); this.toggleHelp(false); this.close();
     this._showWarnings([]);
@@ -914,6 +942,7 @@ export class FlightSim {
     if (st._ep !== this._ep) { this._ep = st._ep; this._lever = null; this._cutArm = 0; this._scored = false; this._finalT = 0; this._lastFt = null; this.el.score.classList.remove('on'); this._clearIncidents(); }
     const manual = st.mode === 'MANUAL';
     if (cockpit !== this.cockpit) { this.cockpit = cockpit; this.el.crack.classList.toggle('cockpit', cockpit); }
+    this._syncFold(cockpit);
     this._incidents(st);
     this._drawFd(st, inp, manual);
     this._chips(st, inp, manual);
