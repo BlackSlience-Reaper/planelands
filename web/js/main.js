@@ -559,6 +559,8 @@ async function main() {
       // real time, and the HUD symbology (flight-path marker, guidance diamond) also outside the flight deck
       prepare: () => { const el = $('#ts'); if (+el.value !== 1) { el.value = 1; el.dispatchEvent(new Event('input')); } },
       setHud: (on) => { const was = settings.showHud; settings.showHud = on; $('#show-hud').checked = on; return was; },
+      // the chase camera's angle around the vehicle (pi = straight behind); returns the one it had
+      chaseYaw: (yaw) => { const was = rig.yaw; rig.yaw = yaw; return was; },
       tutorial: () => tutorial.begin(), onExit: () => { replay.close(); tutorial.end('exit'); },
       // score card: replay from 20 s before the touchdown (a flight that never touched down: its last 30 s);
       // the guidance's plan for the debrief chart
@@ -1116,7 +1118,7 @@ async function main() {
     const navList = flightsim.navMarks(st);
     const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next,
       dist: Math.hypot(m.e - st.pos[0], m.n - st.pos[1]) })) : null;
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks } : null, hudOn, inCockpit,
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp) } : null, hudOn, inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1132,7 +1134,7 @@ async function main() {
         const bc = document.body.classList;
         const radar = flightsim.active && !bc.contains('fs-full') && !bc.contains('map-big') && !MOBILE_MQ.matches;
         hud.drawMap(st.pos, st.air?.track ?? 0, A.world.runway, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null),
-          { radar, marks: navList, rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
+          { radar, marks: navList, reach: flightsim.reach(st), rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
       }
     }
     meds.update({

@@ -7,10 +7,16 @@
 //                  gear, bank angle, energy ...) with a master light, edge flash, tones and voice call-outs
 //   score card     the simulator's landing report (sim/scoring.py) once the wheels stop or the flight ends
 //
-// The control law is the simulator's fly-by-wire CSS (stick -> angle-of-attack / bank command); in MANUAL
-// the guidance keeps running and its command arrives as st.fd (flight director).
+// The control law is the simulator's (sim/simulator.py ASSIST, st.law): on the assisted levels the stick flies
+// the flight path ('path': pull / push turns it, hands off it is held, the angle of attack is the law's business
+// and it protects against the stall, the speed limit and the ground - st.path.prot), on 'real' the Orbiter's CSS
+// (stick -> angle-of-attack / bank command).  In MANUAL the guidance keeps running and its command arrives as
+// st.fd (flight director): shown in the view as the diamond the flight-path marker is flown into (fdCue) and,
+// with the panel unfolded, on its instrument.  Nothing forces the pilot onto it: st.reach says how far the glide
+// still goes (the outline on the radar scope), the rest is his choice.
 import { airportRunway } from '../world/airport.js';
 import { drawDebrief } from './debrief.js';
+import { reachHas } from './hud.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
@@ -83,9 +89,9 @@ export const FUELS = [
 // in-flight incidents (sim/incidents.py): how often they happen
 // how much the simulator helps and how strictly it judges (sim/simulator.py ASSIST, sim/scoring.py BANDS)
 export const DIFFICULTIES = [
-  { id: 'easy', name: '轻松', desc: '辅助驾驶：松开杆时飞机自己贴向飞行指引，你随时可以压杆修正；起落架和减速板自动；评分宽松，机体更耐摔' },
-  { id: 'normal', name: '标准', desc: '手动操纵，带保护：指令明显偏离飞行指引时，松开杆系统会把飞机带回指引附近；减速板默认自动，忘了放起落架会替你放；评分和机体强度比真实标准宽一些' },
-  { id: 'real', name: '真实', desc: '全手动；按轨道器的真实着陆指标评分（下沉率 ≤ 1 m/s、接地点 300–1100 m……）' },
+  { id: 'easy', name: '轻松', desc: '看着窗外飞：推拉杆直接抬高 / 压低飞行轨迹，松杆就保持；想往哪飞都行，系统只在快失速、超速、要撞地时出手，接地前自动拉平；起落架和减速板自动；评分宽松，机体更耐摔' },
+  { id: 'normal', name: '标准', desc: '同样是推拉杆飞轨迹、松杆保持，带失速 / 超速 / 近地保护，但近地保护介入更晚、更硬，想落得轻、落得准要自己拉平；减速板默认自动，忘了放起落架会替你放；评分和机体强度比真实标准宽一些' },
+  { id: 'real', name: '真实', desc: '轨道器原本的操纵：推拉杆改变迎角指令，没有任何保护；按真实着陆指标评分（下沉率 ≤ 1 m/s、接地点 300–1100 m……）' },
 ];
 
 export const INC_LEVELS = [
@@ -107,7 +113,7 @@ const AXIS_KEYS = { KeyU: 'pitch', KeyI: 'roll', KeyO: 'sb', KeyL: 'bf', KeyY: '
 const ELEVON = ['左内侧', '左外侧', '右内侧', '右外侧'];
 
 const KEYS = [
-  ['W / S 或 ↑ / ↓', '推杆（低头）/ 带杆（抬头）'], ['A / D 或 ← / →', '向左 / 向右压杆（滚转）'], ['Q / E', '左 / 右方向舵，地面为前轮转向'],
+  ['W / S 或 ↑ / ↓', '推杆（轨迹向下）/ 带杆（轨迹向上），松开保持'], ['A / D 或 ← / →', '向左 / 向右压杆（滚转），松开保持坡度'], ['Q / E', '左 / 右方向舵，地面为前轮转向'],
   ['Z / X', '收 / 开减速板'], ['G', '起落架（只能放一次，别放早）'], ['C', '减速伞（主轮接地后）'], ['B', '刹车（按住）'],
   ['按住 Shift', '精细操纵：杆量减到三成（按键本身也是点按轻、按住重）'],
   ['M', '手动 ⇄ 自动驾驶'], ['R', '重飞本场景'], ['1 / 2', '视角：机外追随 / 驾驶舱'], ['Esc', '暂停，菜单里有重飞、换航线、退出'],
@@ -123,6 +129,14 @@ const JET_KEYS = [
   ['= / -', '加 / 减油门（按住连续；Shift+= 起飞推力，Shift+- 慢车）'], ['Y', '油门：自动油门 ⇄ 手动'],
   ['V V', '关车（两秒内按两次；滑跑中 = 中止起飞）'], ['S（地面）', '抬前轮：带杆，飞机按俯仰速率抬头'], ['G', '起落架收 / 放（喷气转场可以收）'],
 ];
+
+// protections of the path law (st.path.prot): the chip, and what the cue line says about it
+const PROT = {
+  ground: ['近地保护', '<span class="hot">近地保护：系统在拉起</span>'],
+  speed: ['超速保护', '<span class="hot">超速保护：系统在抬头减速</span>，开减速板 <kbd>X</kbd> 更快'],
+  alpha: ['迎角上限', '迎角到上限：系统不让再抬头（防失速、保住拉平要的速度）'],
+  flare: ['拉平限制', '离地近、速度不富余：系统不让飘高，沿拉平曲线落地'],
+};
 
 // phases of a jet-ferry flight (sim/gnc/powered.py), as the systems panel names them
 const JET_PHASE = { HOLD: '等待起飞', ROLL: '起飞滑跑', ROTATE: '抬轮', RTO: '中止起飞', CLIMB: '爬升', ENROUTE: '飞向入口点', ORBIT: '盘旋爬高', INBOUND: '对正跑道' };
@@ -392,7 +406,9 @@ export class FlightSim {
     // the flight panel folded to one line (mode, levers, cue): by default in the flight deck, where the full panel
     // would sit on the MDUs and the HUD already shows what its flight director and read-outs do; the player's own
     // choice is remembered per view (in the flight deck / outside).  null = that default
-    const lsFold = (k) => ({ 1: true, 0: false }[localStorage.getItem('pl.fs.fold.' + k)] ?? null);
+    // ('fold2': the default changed with the path law - folded also outside the flight deck - so choices
+    // stored under the old key do not apply)
+    const lsFold = (k) => ({ 1: true, 0: false }[localStorage.getItem('pl.fs.fold2.' + k)] ?? null);
     this.fold = { in: lsFold('in'), out: lsFold('out') };
     this._fold = null;
     this._incLast = -1; this._crackSeed = null;
@@ -467,7 +483,7 @@ export class FlightSim {
       <div id="fs-help" class="glass"><h3>手动驾驶 <span class="dim">按键</span></h3>
         <table>${KEYS.map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('')}</table>
         <table class="fs-jetkeys"><tr><th colspan="2">喷气转场</th></tr>${JET_KEYS.map(([k, t]) => `<tr><td><kbd>${k}</kbd></td><td>${t}</td></tr>`).join('')}</table>
-        <p class="note">电传操纵：推拉杆改变<b>迎角</b>指令，压杆改变<b>倾侧</b>指令，松杆后飞机保持姿态。让青色的指令标记对准<b>琥珀色的飞行指引</b>，飞机就会沿制导规划的航迹回到跑道。</p>
+        <p class="note"><b>轻松 / 标准</b>：推拉杆直接移动窗外的<b>绿色圆圈</b>（飞机正飞向哪里），松杆保持；压杆改变坡度。想按规划的航迹回到跑道，把圆圈套进<b>琥珀色菱形</b>就行 — 不套也可以，雷达上的<b>虚线</b>是还滑得到的范围，跑道在圈里就来得及。失速、超速和撞地由系统拦着。<br><b>真实</b>：推拉杆改变<b>迎角</b>指令，没有保护；展开面板（▴），让青色标记对准琥珀色指引。</p>
       </div>
       <div id="fs-start" class="fs-modal"><div class="fs-box glass">
         <button class="fs-x" data-a="close" title="Esc">✕</button>
@@ -632,12 +648,14 @@ export class FlightSim {
   toggleFold() {
     const k = this.cockpit ? 'in' : 'out';
     this.fold[k] = !this._fold;
-    localStorage.setItem('pl.fs.fold.' + k, this.fold[k] ? '1' : '0');
+    localStorage.setItem('pl.fs.fold2.' + k, this.fold[k] ? '1' : '0');
   }
   /** per frame: the panel's shape for this view.  The lesson spotlights parts of the full panel, and the phone
    *  layout has its own compact panel: both stay unfolded */
   _syncFold(cockpit) {
-    const fold = !this._lesson && !PHONE_MQ.matches && (this.fold[cockpit ? 'in' : 'out'] ?? cockpit);
+    // (unless the pilot chose: folded in the flight deck, and wherever the stick flies the path - the diamond in
+    // the view is the guidance there; the 'real' level's angle-of-attack law needs the instrument)
+    const fold = !this._lesson && !PHONE_MQ.matches && (this.fold[cockpit ? 'in' : 'out'] ?? (cockpit || this.difficulty !== 'real'));
     if (fold === this._fold) return;
     this._fold = fold;
     document.body.classList.toggle('fs-fold', fold);
@@ -893,7 +911,9 @@ export class FlightSim {
       if (set.winddir != null) set.winddir = Math.round(((set.winddir - ENV_RWY_HDG + hd) % 360 + 360) % 360);
       this.hooks.applyEnv(set);
     }
-    if (!this.active) this._hudWas = this.hooks.setHud(true);
+    // (the chase camera comes round to nearly straight behind: the flight-path marker and the diamond it is flown
+    // into then sit beside the vehicle near the middle of the view, not out at the edge; the mouse still orbits)
+    if (!this.active) { this._hudWas = this.hooks.setHud(true); this._yawWas = this.hooks.chaseYaw(Math.PI - 0.3); }
     this.active = true;
     document.body.classList.add('flightsim');
     this.button.classList.add('on');
@@ -957,6 +977,7 @@ export class FlightSim {
     this.audio.silence();
     this.engAudio.update(null);
     this.hooks.setHud(!!this._hudWas);
+    if (this._yawWas != null) { this.hooks.chaseYaw(this._yawWas); this._yawWas = null; }
     this.hooks.setMode('AUTO', true);
     this.hooks.onExit?.();
   }
@@ -1098,7 +1119,8 @@ export class FlightSim {
     const tg = p.tel?.target || {}, ph = p.phase, vr = p.tel?.vr ?? 185;
     if (p.rto) return `<span class="hot">已中止起飞</span>${p.rto_why ? `（${this.hooks.zh('take-off rejected: ' + p.rto_why).replace(/^中止起飞：/, '')}）` : ''} — 按 ${k('R')} 重新开始`;
     if (ph === 'RTO') return `<span class="hot">中止起飞</span>：油门收到慢车，按住刹车 ${k('B')}`;
-    const goal = ph === 'ORBIT' ? `在入口点盘旋爬升到 ${tg.alt} m`
+    const goal = tg.alt == null ? '保持抬头姿态，继续爬升'
+      : ph === 'ORBIT' ? `在入口点盘旋爬升到 ${tg.alt} m`
       : ph === 'INBOUND' ? `沿跑道延长线进场，保持 ${tg.alt} m、${tg.keas} kt — 到关车点会提示`
         : (a.alt ?? 0) < (tg.alt ?? 0) - 250 ? `爬升到 ${tg.alt} m，保持 ${tg.keas} kt${tg.hdg !== null && tg.hdg !== undefined ? `，航向 ${String(tg.hdg).padStart(3, '0')}°` : ''}`
           : `航向 ${String(tg.hdg ?? 0).padStart(3, '0')}°，高度 ${tg.alt} m，保持 ${tg.keas} kt`;
@@ -1120,11 +1142,14 @@ export class FlightSim {
     if (thrMan && isFinite(fd.throttle)) { const d = fd.throttle - (p.lever ?? 0); if (d > 0.08) out.push(`加油门 ${k('=')}`); else if (d < -0.08) out.push(`收油门 ${k('-')}`); }
     const cmd = st.cmd || {};
     const dB = wrap180(fd.bank - (cmd.bank ?? 0)), dA = fd.alpha - (cmd.alpha ?? fd.alpha);
-    // (a channel the 'normal' level's safety net is bringing back right now needs no stick: say that instead)
-    const cal = st.assist || [];
-    if (cal[0] || cal[1]) out.push(`<span class="hot">偏离指引较多，系统正在帮你带回${cal[0] && cal[1] ? '' : cal[0] ? '（俯仰）' : '（倾侧）'}</span>`);
-    if (ax.roll !== 'AUTO' && !cal[1]) { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
-    if (ax.pitch !== 'AUTO' && !cal[0]) { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
+    // (path law: the stick the director asks for against the one held; a protection at work says so instead)
+    const prot = st.path?.prot, pth = st.law === 'path' && st.path?.on;
+    if (prot) out.push(PROT[prot][1]);
+    if (ax.roll !== 'AUTO') { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
+    if (ax.pitch !== 'AUTO' && !prot) {
+      const d = pth ? ((fd.stick ?? 0) - (this._stickF || 0)) * 5.5 : dA;    // (as the diamond: 0.15 of the stick)
+      if (d > 0.8) out.push(`带杆 ${k('S')}`); else if (d < -0.8) out.push(`推杆 ${k('W')}`);
+    }
     return (out.length ? out.join(' · ') + ' — ' : '') + `<span class="ok">${goal}</span>`;
   }
   /** flight-director column of the throttle (in place of the speedbrake before the cut) */
@@ -1354,10 +1379,9 @@ export class FlightSim {
   _chips(st, inp, manual) {
     const gear = st.gear || {}, c = this.chips;
     const set = (el, text, cls) => { if (el._t !== text) { el._t = text; el.textContent = text; } if (el._c !== cls) { el._c = cls; el.className = cls; } };
-    // 'easy' flies with the follow assistance (sim ASSIST): say so where the mode is shown; 'normal' only while
-    // its safety net is bringing a command back to the director (st.assist)
-    const cal = manual && (st.assist?.[0] || st.assist?.[1]);
-    set(c.mode, manual ? (cal ? '手动·校准中' : this.difficulty === 'easy' && !this._lesson ? '手动·辅助' : '手动') : '全自动', manual ? (cal ? 'auto' : 'on') : 'auto');
+    // a protection of the path law at work (sim _path_law: ground | speed | alpha) shows where the mode is
+    const prot = manual && st.path?.prot;
+    set(c.mode, manual ? (prot ? `手动·${PROT[prot][0]}` : '手动') : '全自动', manual ? (prot ? 'auto' : 'on') : 'auto');
     // autopilot channels: in mode AUTO every channel is flown by the guidance whatever its switch says
     for (const x of AXES) {
       const b = this.axisBtns[x.id], v = st.axis?.[x.id] ?? (x.id === 'bf' ? 'AUTO' : x.man), auto = !manual || v === 'AUTO';
@@ -1443,17 +1467,60 @@ export class FlightSim {
     if (g.phase === 'PLAN') out.push('制导规划中，先保持滑翔');
     // channels the autopilot holds are not the pilot's to correct
     const dB = wrap180(fd.bank - (cmd.bank ?? 0)), dA = fd.alpha - (cmd.alpha ?? fd.alpha);
-    // (a channel the 'normal' level's safety net is bringing back right now needs no stick: say that instead)
-    const cal = st.assist || [];
-    if (cal[0] || cal[1]) out.push(`<span class="hot">偏离指引较多，系统正在帮你带回${cal[0] && cal[1] ? '' : cal[0] ? '（俯仰）' : '（倾侧）'}</span>`);
-    if (ax.roll !== 'AUTO' && !cal[1]) { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
-    if (ax.pitch !== 'AUTO' && !cal[0]) { if (dA > 0.8) out.push(`带杆 ${k('S')}`); else if (dA < -0.8) out.push(`推杆 ${k('W')}`); }
+    // (path law: the stick the director asks for against the one held; a protection at work says so instead)
+    const prot = st.path?.prot, pth = st.law === 'path' && st.path?.on;
+    if (prot) out.push(PROT[prot][1]);
+    if (ax.roll !== 'AUTO') { if (dB > 4) out.push(`向右压杆 ${k('D')}`); else if (dB < -4) out.push(`向左压杆 ${k('A')}`); }
+    if (ax.pitch !== 'AUTO' && !prot) {
+      const d = pth ? ((fd.stick ?? 0) - (this._stickF || 0)) * 5.5 : dA;    // (as the diamond: 0.15 of the stick)
+      if (d > 0.8) out.push(`带杆 ${k('S')}`); else if (d < -0.8) out.push(`推杆 ${k('W')}`);
+    }
     const dS = (fd.speedbrake - (st.surf?.speedbrake ?? 0)) / SB_MAX;
     if (ax.sb !== 'AUTO') { if (dS > 0.18) out.push(`开减速板 ${k('X')}`); else if (dS < -0.18) out.push(`收减速板 ${k('Z')}`); }
     if (/FLARE/.test(g.sub || '') && !out.length && ax.pitch !== 'AUTO') out.push('拉平：轻轻带杆，让下沉率降到 1 m/s 以内');
     const held = AXES.filter((x) => x.id !== 'bf' && ax[x.id] === 'AUTO').map((x) => x.name);
-    if (!out.length && held.length) return `<span class="ok">${held.join('、')}由自动驾驶飞</span>，其余跟上指引`;
-    return out.join(' · ') || '<span class="ok">跟上指引了，保持</span>';
+    // (the glide no longer reaches the runway: said first, whatever else there is to do)
+    const rc = this.reach(st);
+    if (!out.length && held.length && !(rc && !rc.ok)) return `<span class="ok">${held.join('、')}自动</span> · ${pth ? '想按规划飞，就把圆圈套进菱形' : '其余跟上指引'}`;
+    if (rc && !rc.ok) out.unshift(`<span class="bad">照现在的能量可能滑不到跑道</span>：对准跑道少转弯${(st.surf?.speedbrake ?? 0) > 20 ? '，收减速板' : ''}`);
+    return out.join(' · ') || `<span class="ok">${pth ? '圆圈在菱形里，保持' : '跟上指引了，保持'}</span>`;
+  }
+
+  // ------------------------------------------------------------------ the guidance in the view
+  /** The flight director as one mark for the HUD (ui/hud.js): where the guidance diamond sits relative to the
+   *  flight-path marker - x right, y up, -1..1; the pilot flies the circle into the diamond.  y is the pitch stick
+   *  the director asks for less the one held (path law; the stick is smoothed, a keyboard taps it) or the error
+   *  of the angle-of-attack command ('real'), x the error of the bank command.  A channel the autopilot or a
+   *  protection is flying asks for nothing.  null: no director (autopilot, on the ground, display lost). */
+  fdCue(st, inp) {
+    const now = performance.now(), dt = clamp((now - (this._cueT || now)) / 1000, 0, 0.1);
+    this._cueT = now;
+    this._stickF = (this._stickF || 0) + ((inp?.pitch || 0) - (this._stickF || 0)) * (1 - Math.exp(-dt / 0.25));
+    if (!this.active || !st || st.mode !== 'MANUAL' || st._replay) return null;
+    if (st.status !== 'FLIGHT' || st.gear?.wow?.some(Boolean)) return null;
+    const fd = st.fd, cmd = st.cmd || {}, ax = st.axis || {};
+    if (!fd || !isFinite(fd.alpha) || st.inc?.fd_lost || st.gnc?.phase === 'PLAN') return null;
+    if (!st.gnc && !(st.pw && !st.pw.glide)) return null;
+    const pth = st.law === 'path' && st.path?.on, prot = st.path?.prot;
+    let y = ax.pitch === 'AUTO' || prot === 'ground' || prot === 'speed' ? 0
+      : pth ? (fd.stick ?? 0) - this._stickF : (fd.alpha - (cmd.alpha ?? fd.alpha)) / 3.5;
+    if ((prot === 'alpha' || prot === 'flare') && y > 0) y = 0;         // nothing more to pull there
+    const x = ax.roll === 'AUTO' ? 0 : wrap180(fd.bank - (cmd.bank ?? 0)) / 30;
+    return { x: clamp(x, -1, 1), y: clamp(y, -1, 1) };
+  }
+
+  /** The glide range for the maps (ui/hud.js _drawReach): the simulator's estimate (st.reach) and whether the
+   *  landing runway's threshold is inside it.  null under power and on the ground; from the pull-up of the
+   *  approach on, where the estimate's reserve for the flare is what is being flown, nothing is judged. */
+  reach(st) {
+    const r = st?.reach;
+    if (!this.active || !r || st.status !== 'FLIGHT' || st._replay) return null;
+    const d = Math.hypot(st.pos[0], st.pos[1]);
+    const thr = st.rwy?.dist_thr?.[st.gnc?.rwy] ?? d;
+    // (toward the runway, at the distance of its threshold; track clockwise from north)
+    const brg = Math.atan2(-st.pos[0], -st.pos[1]) - (st.air?.track ?? 0) * D2R;
+    const fin = /PREFLARE|IGS|FLARE/.test(st.gnc?.sub || '') || ((st.air?.agl ?? 0) < 600 && thr < 4000);
+    return { r: r.r, turn: r.turn, ok: fin || reachHas(r, thr * Math.cos(brg), thr * Math.sin(brg)) };
   }
 
   // ------------------------------------------------------------------ where to fly

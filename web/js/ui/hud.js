@@ -11,6 +11,30 @@ const RADAR_RANGES = [5000, 10000, 20000, 40000, 80000, 160000];
 const _nv = new THREE.Vector3(), _np = new THREE.Vector3(), _nq = new THREE.Quaternion();
 const fmt = (v, d = 0) => (v === undefined || v === null || !isFinite(v) ? '—' : v.toFixed(d));
 
+/** Outline of the glide range around the vehicle (simulator state "reach": r = still-air range straight ahead,
+ *  turn = turn radius), as [forward, right] in metres along the track: turn by an angle on that radius, then
+ *  glide what is left of the range straight - so behind the vehicle the outline comes in by what the turn costs.
+ *  A range that ends before the half turn is closed along the two turning circles back to the vehicle. */
+export function reachOutline(reach, n = 36) {
+  const pts = [], r = Math.max(reach.turn, 1), R0 = Math.max(reach.r, 0), cap = R0 / r;
+  for (let i = -n; i <= n; i++) {
+    let th = Math.abs(i) / n * Math.PI, rem = R0 - r * th;
+    if (th > cap) { th = cap * (Math.PI - th) / Math.max(Math.PI - cap, 1e-6); rem = 0; }
+    pts.push([r * Math.sin(th) + rem * Math.cos(th), Math.sign(i) * (r * (1 - Math.cos(th)) + rem * Math.sin(th))]);
+  }
+  return pts;
+}
+/** is the point (forward, right) [m] inside that outline */
+export function reachHas(reach, f, rt) {
+  const P = reachOutline(reach);
+  let inside = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+    const [xi, yi] = P[i], [xj, yj] = P[j];
+    if ((yi > rt) !== (yj > rt) && f < (xj - xi) * (rt - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 export class Hud {
   constructor({ canvas, panel, surfCanvas, mapCanvas, vsitCanvas, geometry, world, terrain, imagery = null }) {
     this.vs = vsitCanvas; this.vctx = vsitCanvas ? vsitCanvas.getContext('2d') : null;
@@ -204,9 +228,18 @@ export class Hud {
       ctx.moveTo(vv[0], vv[1] - r); ctx.lineTo(vv[0], vv[1] - 0.85 * ppd);
       ctx.stroke();
     }
-    const gd = s.guideDir ? proj(s.guideDir) : null;
+    // (flown by hand in the game mode the diamond is a director: where the velocity vector has to go - above
+    // it: pull, right of it: roll right; ui/flightsim.js fdCue - otherwise the point of the plan ~8 s ahead)
+    const cue = s.fdCue && vv && !onGnd ? s.fdCue : null;
+    const gd = cue ? [vv[0] + cue.x * 5 * ppd, vv[1] - cue.y * 4 * ppd] : s.guideDir ? proj(s.guideDir) : null;
     if (gd) {
       const r = 0.5 * ppd;
+      if (cue && Math.hypot(gd[0] - vv[0], gd[1] - vv[1]) > 1.1 * ppd) {
+        const dx = gd[0] - vv[0], dy = gd[1] - vv[1], d = Math.hypot(dx, dy);
+        ctx.save(); ctx.setLineDash([0.18 * ppd, 0.18 * ppd]);
+        ctx.beginPath(); ctx.moveTo(vv[0] + dx / d * 0.5 * ppd, vv[1] + dy / d * 0.5 * ppd); ctx.lineTo(gd[0] - dx / d * r, gd[1] - dy / d * r); ctx.stroke();
+        ctx.restore();
+      }
       ctx.beginPath(); ctx.moveTo(gd[0], gd[1] - r); ctx.lineTo(gd[0] + r, gd[1]); ctx.lineTo(gd[0], gd[1] + r); ctx.lineTo(gd[0] - r, gd[1]); ctx.closePath(); ctx.stroke();
       // flare triangles during the pull-up to the inner glideslope and the final flare
       if (/PREFLARE|IGS|FLARE/.test(g.sub || '')) {
@@ -305,8 +338,9 @@ export class Hud {
     }
     // flight path marker (inertial velocity direction)
     const v = state.vel3;
+    let fpm = null;
     if (v && v.lengthSq() > 1) {
-      const m = proj(v.clone().normalize());
+      const m = fpm = proj(v.clone().normalize());
       if (m) {
         ctx.beginPath(); ctx.arc(m[0], m[1], 7 * k, 0, Math.PI * 2);
         ctx.moveTo(m[0] - 7 * k, m[1]); ctx.lineTo(m[0] - 20 * k, m[1]);
@@ -315,15 +349,25 @@ export class Hud {
         ctx.stroke();
       }
     }
-    // guidance diamond: reference point on the SCP/MPC plan ~8 s ahead
-    if (state.guideDir) {
-      const m = proj(state.guideDir);
-      if (m) {
-        ctx.save();
-        ctx.strokeStyle = 'rgba(255,210,120,0.95)'; ctx.shadowColor = 'rgba(255,190,80,0.8)';
-        ctx.beginPath(); ctx.moveTo(m[0], m[1] - 10 * k); ctx.lineTo(m[0] + 10 * k, m[1]); ctx.lineTo(m[0], m[1] + 10 * k); ctx.lineTo(m[0] - 10 * k, m[1]); ctx.closePath(); ctx.stroke();
-        ctx.restore();
+    // guidance diamond.  Flown by hand in the game mode it is a director (state.fdCue, ui/flightsim.js fdCue):
+    // it sits where the flight-path marker has to go - above it: pull, right of it: roll right - joined to it
+    // by a dashed line, and turns green once the circle is inside.  Otherwise: the point of the plan ~8 s ahead
+    const cue = state.fdCue && fpm ? state.fdCue : null;
+    const gd = cue ? [fpm[0] + cue.x * 92 * k, fpm[1] - cue.y * 72 * k] : state.guideDir ? proj(state.guideDir) : null;
+    if (gd) {
+      const on = cue && Math.abs(cue.x) < 0.1 && Math.abs(cue.y) < 0.13, r = (cue ? 14 : 10) * k;
+      ctx.save();
+      if (!on) { ctx.strokeStyle = 'rgba(255,196,84,1)'; ctx.shadowColor = 'rgba(255,170,40,0.95)'; }
+      if (cue) { ctx.lineWidth = 2.6 * k; ctx.shadowBlur = 10 * k; }
+      ctx.beginPath(); ctx.moveTo(gd[0], gd[1] - r); ctx.lineTo(gd[0] + r, gd[1]); ctx.lineTo(gd[0], gd[1] + r); ctx.lineTo(gd[0] - r, gd[1]); ctx.closePath(); ctx.stroke();
+      if (cue && !on) {
+        const dx = gd[0] - fpm[0], dy = gd[1] - fpm[1], d = Math.hypot(dx, dy);
+        if (d > 24 * k) {
+          ctx.lineWidth = 1.2 * k; ctx.setLineDash([4 * k, 4 * k]);
+          ctx.beginPath(); ctx.moveTo(fpm[0] + dx / d * 9 * k, fpm[1] + dy / d * 9 * k); ctx.lineTo(gd[0] - dx / d * r, gd[1] - dy / d * r); ctx.stroke();
+        }
       }
+      ctx.restore();
     }
     if (state.gnc) {
       ctx.fillText(`${state.gnc.phase || ''}${state.gnc.sub ? ' ' + state.gnc.sub : ''}`.toUpperCase(), W / 2 - 40 * k, H * 0.83);
@@ -621,6 +665,7 @@ export class Hud {
         c.drawImage(lv.canvas, lx, ly, 2 * lv.half * s, 2 * lv.half * s);
       }
     }
+    if (opts.reach) this._drawReach(c, toPx, pos, track, opts.reach);
     this._mapOverlays(c, toPx, s, rwy, plan, pos);
     // orbiter icon
     const [px, py] = toPx(pos[0], pos[1]);
@@ -635,6 +680,18 @@ export class Hud {
     c.fillStyle = '#fff'; c.font = '10px "JetBrains Mono", Consolas, monospace'; c.textAlign = 'left'; c.fillText(`${bar / 1000} km`, 16 + bar * s, H - 9);
     c.fillText('N', W - 14, 14);
     if (cw > 500) { c.textAlign = 'right'; c.fillStyle = 'rgba(255,255,255,0.75)'; c.fillText('滚轮缩放 · 点击或 Esc 收起', W - 10, H - 9); c.textAlign = 'left'; }
+  }
+
+  /** the glide range (opts.reach: { r, turn, ok } - ok: the runway is inside) as a dashed outline on the map */
+  _drawReach(c, toPx, pos, track, reach) {
+    const t = track * D2R, sn = Math.sin(t), cs = Math.cos(t);
+    c.save();
+    c.beginPath();
+    reachOutline(reach).forEach(([f, r], i) => { const q = toPx(pos[0] + f * sn + r * cs, pos[1] + f * cs - r * sn); i ? c.lineTo(...q) : c.moveTo(...q); });
+    c.closePath();
+    c.fillStyle = reach.ok ? 'rgba(120,225,255,0.07)' : 'rgba(255,110,80,0.09)'; c.fill();
+    c.strokeStyle = reach.ok ? 'rgba(140,230,255,0.9)' : 'rgba(255,130,100,0.95)'; c.lineWidth = 1.5; c.setLineDash([6, 4]); c.stroke();
+    c.restore();
   }
 
   /** what both forms of the map draw over the ground picture: runway, extended centrelines, the plan, the trail */
@@ -718,6 +775,7 @@ export class Hud {
       const e = this._echo;
       if (e.any) { const [ex, ey] = toPx(e.e - e.half, e.n + e.half); c.globalAlpha = 0.7; c.imageSmoothingEnabled = true; c.drawImage(e.cv, ex, ey, 2 * e.half * s, 2 * e.half * s); c.globalAlpha = 1; }
     }
+    if (opts.reach) this._drawReach(c, toPx, pos, track, opts.reach);
     this._mapOverlays(c, toPx, s, rwy, plan, pos);
     c.restore();
     // ---- the scope itself (screen frame): rings, compass rim, sweep
@@ -778,6 +836,11 @@ export class Hud {
     const fw = c.measureText(foot).width + 14;
     c.fillStyle = 'rgba(10,14,20,0.6)'; c.beginPath(); c.roundRect(cx - fw / 2, cy + RP * 0.62 - 8, fw, 16, 8); c.fill();
     c.fillStyle = marks.length && tgt.next ? '#ff8fe6' : 'rgba(255,255,255,0.9)'; c.fillText(foot, cx, cy + RP * 0.62 + 0.5);
+    if (opts.reach) {
+      const head = opts.reach.ok ? `滑翔 ${km(opts.reach.r)}` : `滑翔 ${km(opts.reach.r)} · 够不到跑道`, hw = c.measureText(head).width + 14;
+      c.fillStyle = 'rgba(10,14,20,0.6)'; c.beginPath(); c.roundRect(cx - hw / 2, cy - RP * 0.62 - 8, hw, 16, 8); c.fill();
+      c.fillStyle = opts.reach.ok ? 'rgba(150,232,255,0.95)' : '#ff9a7a'; c.fillText(head, cx, cy - RP * 0.62 + 0.5);
+    }
     c.restore();
   }
 

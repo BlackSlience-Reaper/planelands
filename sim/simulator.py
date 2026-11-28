@@ -8,7 +8,7 @@ import numpy as np
 
 from .aero import AeroModel
 from .atmosphere import RHO0, atmosphere, gravity
-from .envelope import EnvelopeMonitor
+from .envelope import VMO_KEAS, EnvelopeMonitor
 from .dynamics import Context, RigidBody, R_to_euler_ned, R_to_quat, euler_ned_to_R, quat_to_R
 from .engines import Engines
 from .fcs import Actuators, FcsInput, FlightControl, wrap
@@ -17,6 +17,7 @@ from .incidents import Incidents
 from .geometry import CH_BF, CH_LI, CH_LO, CH_RI, CH_RO, CH_RUD, CH_SB, CTRL_NAMES, build_geometry
 from .guidance import REGISTRY, GuidanceCommand, GuidanceContext, SimState
 from .gnc import guidance_scpmpc as _gnc_register  # noqa: F401  (registers "scp_mpc")
+from .gnc.approach import ground_effect_lift
 from .gnc.geometry import ApproachConfig, runway_ends, select_plan
 from .gnc.model import PlanningModel
 from .reduced_model import ReducedModel, TrimTables
@@ -46,25 +47,40 @@ def _default_field():
 # BODY FLAP AUTO/MAN); only consulted while mode == "MANUAL" (mode AUTO flies every channel)
 # thr: the autothrottle of the jet engines (powered flights only, sim/engines.py; MAN = the pilot's lever)
 # Manual-flight difficulty (reset message "difficulty"; absent = "real", which is the vehicle as it always was):
-#   follow    hands off the stick, the pilot's alpha / bank command eases onto the flight director:
-#             (gain 1/s, alpha rate limit deg/s, bank rate limit deg/s).  The pilot overrides it by holding
-#             the stick.  Quick enough to fly the pull-up and the flare without help (a little late and firm)
-#   catch     with it the follow is only a safety net: (out, back) per channel, alpha then bank [deg].  Nothing
-#             happens while the command is within `out` of the director - the pilot flies; once it is further
-#             off (and the stick is centred) it is brought back to within `back`, then the pilot has it again.
-#             Both shrink to 40 % between 600 and 100 m above the ground: an error that costs a little height
-#             up high is a hard landing in the pre-flare and the flare
+#   law       "css": the stick moves the commanded angle of attack and bank (the Orbiter's CSS; the pilot can
+#             pull the wing past its lift maximum).  "path": the stick flies the flight path (_path_law):
+#             pull / push is a load-factor increment, hands off the path that is being flown is held, and
+#             the angle of attack is the law's business.  Nothing steers toward the guidance: the pilot
+#             flies where he likes and the law only keeps the vehicle inside what it can do -
+#   ground    (tau s, vs0 m/s): never a sink rate above height / tau + vs0, i.e. the path is pulled up in
+#             time before the ground (an exponential flare with that time constant if the pilot does nothing)
+#   float     (tau s, vs0 m/s): below 150 m and no longer fast, never a sink rate below height / tau + vs0 -
+#             the path is not allowed to level off and float the speed away; between this curve and the
+#             "ground" one the flare is the pilot's
+#   bank      bank command limit [deg] (and less close to the ground: 10 deg + 0.15 deg per metre)
+#             The path law also holds the angle of attack below a ceiling (no stall; low down no slower
+#             than a flare takes, PATH_V_PROT), pulls up at the speed limit, and closes an automatic
+#             speedbrake for a pilot who is on that ceiling.
 #   auto_gear the gear comes down by itself this many seconds after the guidance called for it (None: never)
 #   collapse  touchdown sink rate that breaks the gear [m/s]
 #   damage    scale of all airframe-health losses
-# A reset with "assist": false flies the level without follow / catch / auto_gear (the lesson: its judging
-# and airframe, but the handling as it is).
+# A reset with "assist": false flies the level with the "real" handling (the lesson: its judging and airframe,
+# the Orbiter's own control law).
 ASSIST = {
-    "easy": {"follow": (2.5, 4.0, 14.0), "catch": None, "auto_gear": 0.0, "collapse": 9.0, "damage": 0.4},
-    "normal": {"follow": (2.5, 4.0, 14.0), "catch": ((2.5, 0.8), (12.0, 4.0)), "auto_gear": 3.0, "collapse": 7.5,
-               "damage": 0.7},
-    "real": {"follow": None, "catch": None, "auto_gear": None, "collapse": 6.0, "damage": 1.0},
+    "easy": {"law": "path", "ground": (6.0, 1.5), "float": (7.0, 1.0), "bank": 60.0, "auto_gear": 0.0, "collapse": 9.0, "damage": 0.4},
+    "normal": {"law": "path", "ground": (5.0, 2.5), "float": (7.0, 0.7), "bank": 70.0, "auto_gear": 3.0, "collapse": 7.5, "damage": 0.7},
+    "real": {"law": "css", "ground": None, "float": None, "bank": 80.0, "auto_gear": None, "collapse": 6.0, "damage": 1.0},
 }
+# path law: full back / forward stick [g], the most the commanded path turns [rad/s], path loop gain [1/s] and
+# trim integrator [1/s], load-factor ceiling
+PATH_PULL_G, PATH_PUSH_G = 1.3, 0.9
+PATH_RATE = math.radians(5.0)
+PATH_K, PATH_KI = 0.7, 0.15
+PATH_NZ_MAX = 2.5
+PATH_A_OVER = 2.5        # alpha ceiling above the best-glide alpha [deg]
+PATH_V_PROT = 240.0      # KEAS: low down the alpha ceiling holds this speed (what a flare takes) ...
+PATH_V_H0, PATH_V_H1 = 150.0, 400.0     # ... in full above H1 [m above the ground], not at all below H0
+PATH_LEAD = 0.6          # s: on releasing the stick the path still turns for about this long
 
 AXIS_DEFAULT = {"pitch": "CSS", "roll": "CSS", "sb": "MAN", "bf": "AUTO", "thr": "MAN"}
 AXIS_OPTS = {"pitch": ("AUTO", "CSS"), "roll": ("AUTO", "CSS"), "sb": ("AUTO", "MAN"), "bf": ("AUTO", "MAN"),
@@ -121,8 +137,12 @@ class Simulator:
         self.rwy_only = None                        # destination runway end chosen by the pilot (None: guidance picks)
         self.difficulty = "real"                    # manual-flight assistance and judging (ASSIST), set with a reset
         self.assist = True                          # False: the level's judging without its piloting help
-        self.catching = [False, False]              # ASSIST catch: alpha / bank is being brought back (hysteresis)
-        self.assisting = [False, False]             # ... and the command was moved for the pilot in this step
+        self.man_gamma = 0.0                        # path law: the commanded flight-path angle [rad]
+        self.a_trim = None                          # ... its alpha trim (None: taken from the vehicle on entry)
+        self._path_on = False                       # ... flying the command right now
+        self._path_held = False                     # ... the stick was deflected in the last step
+        self._sb_hold = 0.0                         # ... time the automatic speedbrake is still held closed [s]
+        self.prot = None                            # ... what it is protecting against: ground | speed | alpha
         self._gear_wait = 0.0                       # ASSIST auto_gear: time since the unanswered gear call [s]
         self._gear_auto = False                     # ... the gear was lowered for the pilot, lever not yet adopted
         self.guidance_name = guidance
@@ -267,7 +287,8 @@ class Simulator:
         self.gcmd = GuidanceCommand(alpha_deg=init.alpha_deg, gear_down=init.gear_down)
         self.man_alpha = init.alpha_deg * D2R
         self.man_mu = 0.0
-        self.catching, self.assisting = [False, False], [False, False]
+        self.man_gamma, self.a_trim, self._path_on, self.prot = 0.0, None, False, None
+        self._sb_hold = 0.0
         self._gear_wait, self._gear_auto = 0.0, False
         self.last_Fb = np.zeros(3)
         self.last_Mg = np.zeros(3)
@@ -544,6 +565,7 @@ class Simulator:
             o = self.obs
             self.man_alpha = o["alpha"]
             self.man_mu = o["mu"]
+            self._path_on = False            # the path law starts again from the path being flown
             if mode == "MANUAL":
                 self.manual["gear"] = self.gear.cmd_down
                 self.manual["speedbrake"] = self.act.pos[CH_SB] / self.geo.limits["speedbrake"][1]
@@ -612,36 +634,20 @@ class Simulator:
             m = self.manual
             ax = self.axis
             g = self.gcmd
-            # no alpha protection in manual flight: the pilot can pull the wing past its lift maximum
-            self.man_alpha = float(np.clip(self.man_alpha + m["pitch"] * 5.0 * D2R * dt, -2.0 * D2R, 40.0 * D2R))
-            self.man_mu = float(np.clip(wrap(self.man_mu + m["roll"] * 15.0 * D2R * dt), -80 * D2R, 80 * D2R))
             A = ASSIST[self.difficulty if self.assist else "real"]
-            fol, cat = A["follow"], A["catch"]
-            self.assisting = [False, False]
-            # (also in a powered flight, onto the powered guidance's director - only not on the take-off run)
-            if fol is not None and not on_ground and self.status != "TAKEOFF":
-                # assisted flying: with the stick centred the command drifts onto the flight director -
-                # always (follow alone), or only while it is clearly off it (catch)
-                k, ra, rb = fol
-                a_fd = min(g.alpha_deg * D2R, math.radians(float(self._spawn_pm.alpha_max(o["mach"])) + 1.5))
-                ea, eb = a_fd - self.man_alpha, wrap(g.bank_deg * D2R - self.man_mu)
-                go = [True, True]
-                if cat is not None:
-                    near = 0.4 + 0.6 * float(np.clip((o["agl"] - 100.0) / 500.0, 0.0, 1.0))
-                    for i, e in enumerate((ea, eb)):
-                        out, back = cat[i]
-                        self.catching[i] = abs(e) > (back if self.catching[i] else out) * near * D2R
-                    go = list(self.catching)
-                go = [go[0] and abs(m["pitch"]) < 0.05 and ax["pitch"] != "AUTO",
-                      go[1] and abs(m["roll"]) < 0.05 and ax["roll"] != "AUTO"]
-                if go[0]:
-                    self.man_alpha += float(np.clip(k * ea, -ra * D2R, ra * D2R)) * dt
-                if go[1]:
-                    self.man_mu += float(np.clip(k * eb, -rb * D2R, rb * D2R)) * dt
-                if cat is not None:
-                    self.assisting = go
+            # (the path law also in a powered flight - only not on the ground and the take-off run)
+            path = A["law"] == "path" and not on_ground and self.status != "TAKEOFF" and o["qbar"] > 300.0
+            lim_b = A["bank"] * D2R
+            if path:
+                lim_b = min(lim_b, (10.0 + 0.15 * max(o["agl_gear"], 0.0)) * D2R)     # no wing tip into the ground
+            self.man_mu = float(np.clip(wrap(self.man_mu + m["roll"] * 15.0 * D2R * dt), -lim_b, lim_b))
+            self.prot = None
+            if path and ax["pitch"] != "AUTO":
+                self.man_alpha = self._path_law(dt, m["pitch"], A)
             else:
-                self.catching = [False, False]
+                # the Orbiter's CSS: no alpha protection, the pilot can pull the wing past its lift maximum
+                self.man_alpha = float(np.clip(self.man_alpha + m["pitch"] * 5.0 * D2R * dt, -2.0 * D2R, 40.0 * D2R))
+                self._path_on = False
             cmd = dict(alpha=self.man_alpha, bank=self.man_mu, beta=m["yaw"] * 4.0 * D2R,
                        sb=m["speedbrake"] * self.geo.limits["speedbrake"][1],
                        steer=m["yaw"] * 10.0 * D2R,
@@ -661,6 +667,17 @@ class Simulator:
                 cmd["beta"] = g.beta_deg * D2R
             if ax["sb"] == "AUTO":
                 cmd["sb"] = g.speedbrake_deg * D2R
+                # path law, low and slow: a pilot holding the stick against the alpha ceiling (or below any
+                # approach speed) has no energy to give away - the brake closes whatever the guidance, which
+                # plans for a vehicle on its own profile, asks; held a few seconds so it does not chatter
+                if path and o["agl_gear"] < 3000.0:
+                    # (the ceiling of the last 30 m is the tail's: every flare touches it, with speed in hand)
+                    keas = o["eas"] * KT
+                    if (self.prot == "alpha" and keas < 240.0 and o["agl_gear"] > 30.0) or keas < 192.0:
+                        self._sb_hold = 3.0
+                if self._sb_hold > 0.0:
+                    self._sb_hold -= dt
+                    cmd["sb"] = 0.0
                 m["speedbrake"] = float(np.clip(cmd["sb"] / self.geo.limits["speedbrake"][1], 0.0, 1.0))
             if on_ground:
                 cmd["beta"] = 0.0
@@ -690,6 +707,117 @@ class Simulator:
         # a jammed uplock (sim/incidents.py) holds the gear up until it is released
         self.gear.cmd_down = self.inc.gear_cmd(self.gear.cmd_down, bool(self.manual["gear"]), self.mode)
         return cmd
+
+    def _path_law(self, dt, stick, A):
+        """Manual pitch law of the assisted levels (ASSIST law "path"): the stick flies the flight path.
+
+        The stick is a load-factor increment, i.e. a rate of the flight-path angle: while it is deflected the
+        law only delivers that lift (the reference rides along with the path, as in any rate-command /
+        attitude-hold system - a reference running ahead of the vehicle is what makes a pilot who follows a
+        director oscillate).  Released, the path the vehicle is about to settle on is taken as the reference
+        and held.  The angle of attack follows from the lift needed (trim tables, the bank and the ground
+        effect counted in) plus a slow trim integrator for what the tables miss.  Three protections,
+        reported in self.prot: the sink rate the remaining height can still arrest ("ground"), a pull-up at
+        the speed limit ("speed"), and the control-margin / tail-scrape ceiling of the angle of attack
+        ("alpha") - there the commanded path gives way to what the wing can hold instead of stalling it;
+        and low without speed to spare the path is kept from levelling off ("flare").
+        Returns the alpha command [rad]."""
+        o = self.obs
+        V, g0, gam = max(o["V"], 40.0), o["g"], o["gamma"]
+        if not self._path_on:
+            self._path_on, self._path_held, self.man_gamma, self.a_trim = True, False, gam, None
+            stick = 0.0         # (the entry step takes its trim from the path being flown, not from a held stick)
+        held = abs(stick) > 0.05
+        dn = stick * (PATH_PULL_G if stick > 0.0 else PATH_PUSH_G) if held else 0.0
+        rate = float(np.clip(dn * g0 / V, -PATH_RATE, PATH_RATE))
+        if held:
+            gc = gam
+        elif self._path_held:
+            # just released: where the path settles once the lift excess has gone (the alpha loop's lag)
+            la = self.last_aero
+            gdot_now = ((la["lift"] * math.cos(o["mu"]) / self.sys.mass - g0 * math.cos(gam)) / V) if la else 0.0
+            gc = gam + float(np.clip(gdot_now * PATH_LEAD, -2.0 * D2R, 2.0 * D2R))
+        else:
+            gc = self.man_gamma
+        self._path_held = held
+        prot, ff = None, 0.0
+        over = o["eas"] * KT - (VMO_KEAS - 8.0)
+        if over > 0.0:
+            ff, prot = min(0.3 * over, 4.0) * D2R, "speed"      # pull up: a rate of the path, whatever the stick says
+        if A["ground"] is not None:
+            tau, vs0 = A["ground"]
+            vs = float(self.x[5])
+            h = max(o["agl_gear"] + min(vs, 0.0) * PATH_LEAD, 0.0)      # the height left when the pull has built up
+            g_min = -math.asin(min((h / tau + vs0) / V, 0.95))
+            if gc < g_min:
+                # on the limit the sink has to fall as fast as the height does: that rate of the path is fed
+                # forward, the loop only closes what is left
+                gc, prot, ff = g_min, "ground", max(ff, max(-vs, 0.0) / tau / V)
+            else:
+                # above it the push runs out as the path nears the limit, so it is met without diving through
+                rate = max(rate, -(gam - g_min))
+            # ... and no levelling off high either: below 150 m a vehicle that is no longer fast has the speed
+            # for one flare, and a pilot who holds the stick back floats it away and drops the rest of the
+            # way.  The path there is kept at least as steep as a slower flare curve - between the two curves
+            # the landing is the pilot's.  (Fast - a low pass - nothing is asked.)
+            tau2, vs2 = A["float"]
+            w = float(np.clip((290.0 - o["eas"] * KT) / 20.0, 0.0, 1.0))
+            if w > 0.0 and o["agl_gear"] < 150.0 and not self._pw_flying():       # (under power: a climb-out)
+                g_flat = -math.asin(min((max(o["agl_gear"], 0.0) / tau2 + vs2) / V, 0.95)) * w
+                if gc > g_flat and prot != "ground":
+                    gc, prot = g_flat, prot or "flare"
+                rate = min(rate, max(g_flat - gam, 0.0))    # (also on top of the ground protection)
+        if prot is not None and rate < 0.0:
+            rate = 0.0                              # no pushing into a protection
+        # the lift this path needs
+        gdot = PATH_K * (gc - gam) + ff
+        # (a pull on top of a protection is not added to it: whichever of the two asks for more)
+        gdot = max(gdot, rate) if prot is not None and rate > 0.0 else gdot + rate
+        n = float(np.clip((math.cos(gam) + V * gdot / g0) / max(math.cos(o["mu"]), 0.35), 0.15, PATH_NZ_MAX))
+        cl = n * self.sys.mass * g0 / (max(o["qbar"], 1.0) * self.geo.S) / ground_effect_lift(o["agl"])
+        a_ff = float(self._spawn_pm.alpha_for_cl(cl, o["mach"], self.act.pos[CH_SB] * R2D, self.gear.pos)) * D2R
+        if self.a_trim is None:
+            self.a_trim = float(np.clip(self.man_alpha - a_ff, -4.0 * D2R, 4.0 * D2R))      # no step on entry
+        a = a_ff + self.a_trim
+        # ceiling.  Up high the control-margin one, which is also as far as the guidance goes (its turns and
+        # its energy dumps of the return fly well past the best glide).  Below 3000 m it comes down, from
+        # 1500 m to a little past the best glide: held against it the vehicle settles near 210 KEAS with
+        # something left to flare on, where the control-margin ceiling would let it mush down at 160.  The
+        # pilot's own flare (the last 60 m) gets two degrees more, the ground protection all of the margin,
+        # and close to the runway the tail sets the limit
+        a_max = float(self._spawn_pm.alpha_max(o["mach"])) + 1.5
+        if prot != "ground":
+            hg = o["agl_gear"]
+            low = float(self._spawn_pm.alpha_best(o["mach"])) + PATH_A_OVER + (2.0 if hg < 60.0 else 0.0)
+            # ... and above PATH_V_H0 (in full from PATH_V_H1) no more than carries the weight at PATH_V_PROT: held
+            # against that the vehicle comes down the approach with the speed a flare takes, instead of
+            # arriving at the ground slow with nothing left to pull
+            cl_v = self.sys.mass * g0 * math.cos(gam) / (0.5 * RHO0 * (PATH_V_PROT / KT) ** 2 * self.geo.S)
+            a_v = float(self._spawn_pm.alpha_for_cl(cl_v, o["mach"], self.act.pos[CH_SB] * R2D, self.gear.pos)) + self.a_trim * R2D
+            if not self._pw_flying():           # (the engines' climb is flown slower than that)
+                low += (min(low, a_v) - low) * float(np.clip((hg - PATH_V_H0) / (PATH_V_H1 - PATH_V_H0), 0.0, 1.0))
+            a_max = min(a_max, low + (a_max - low) * float(np.clip((hg - 1500.0) / 1500.0, 0.0, 1.0)))
+        a_max = min(math.radians(a_max),
+                    math.radians(9.7 + float(np.clip((o["agl_gear"] - 10.0) / 50.0, 0.0, 1.0)) * 5.3) - gam)
+        if a > a_max:
+            a, prot = a_max, prot or "alpha"
+            gc = min(gc, gam + 1.0 * D2R)           # the commanded path does not run away from the wing
+        elif not held:
+            self.a_trim = float(np.clip(self.a_trim + PATH_KI * (gc - gam) * dt, -4.0 * D2R, 4.0 * D2R))
+        self.man_gamma, self.prot = gc, prot
+        return max(a, -2.0 * D2R)
+
+    def _fd_stick(self, o, g):
+        """Flight director of the path law: the pitch stick deflection (-1..1) with which the commanded path
+        turns as fast as the guidance's angle of attack (at its bank) would turn the real one - pull when the
+        guidance wants more lift than level-path flight takes, nothing on a straight reference."""
+        if any(self.gear.wow) or o["qbar"] < 300.0:
+            return 0.0
+        V, g0 = max(o["V"], 40.0), o["g"]
+        cl = float(self._spawn_pm.coeffs(g.alpha_deg, o["mach"], self.act.pos[CH_SB] * R2D, self.gear.pos)[0])
+        n = cl * o["qbar"] * self.geo.S * ground_effect_lift(o["agl"]) / (self.sys.mass * g0)
+        dn = n * math.cos(g.bank_deg * D2R) - math.cos(o["gamma"])
+        return float(np.clip(dn / (PATH_PULL_G if dn > 0.0 else PATH_PUSH_G), -1.0, 1.0))
 
     def _fcs_step(self):
         o = self.obs
@@ -1532,6 +1660,7 @@ class Simulator:
         # flight director: what the guidance asks for right now (flown in AUTO, displayed in MANUAL)
         g = self.gcmd
         fd_alpha = g.alpha_deg
+        fd_stick = self._fd_stick(o, g)
         if not any(self.gear.wow):
             fd_alpha = min(fd_alpha, float(self._spawn_pm.alpha_max(o["mach"])) + 1.5)
         msg = {
@@ -1568,6 +1697,8 @@ class Simulator:
                                  self.end_rev: float(np.linalg.norm(rw - thr_rev))}},
             "gnc": self._gnc_telemetry(),
             "fd": {"alpha": fd_alpha, "bank": g.bank_deg, "speedbrake": g.speedbrake_deg, "gear": bool(g.gear_down),
+                   # path law: the pitch stick (-1..1) that turns the path as fast as the guidance's alpha would
+                   "stick": fd_stick,
                    "chute": bool(g.chute), "brakes": float(g.brakes), "steer": g.steer_deg},
             "landing": self.landing,
             "sys": self.sys.telemetry(),
@@ -1575,8 +1706,13 @@ class Simulator:
             "inc": self.inc.telemetry(),
             # per-channel autopilot switches (consulted in MANUAL only) and the hand-set body flap [deg]
             "axis": dict(self.axis), "bf_man": self.bf_man * R2D,
-            # ASSIST catch at work: the pitch / roll command is being brought back to the director right now
-            "assist": list(self.assisting) if self.mode == "MANUAL" else [False, False],
+            # the manual control law in force (ASSIST law) and, with the path law, its commanded flight-path
+            # angle [deg] and the protection that is acting (ground | speed | alpha)
+            "law": ASSIST[self.difficulty if self.assist else "real"]["law"],
+            "path": {"gamma": self.man_gamma * R2D, "on": bool(self._path_on and self.mode == "MANUAL"),
+                     "prot": self.prot if self.mode == "MANUAL" else None},
+            # how far the glide still goes (None on the ground and under power)
+            "reach": self._reach(o),
             # envelope warnings (sim/envelope.py): overspeed, stall, stall margin, low-speed band
             "warn": self.envelope.out,
             "env": {"wind": self.wind.speed, "dir": self.wind.dir_from, "turb": self.wind.intensity,
@@ -1591,6 +1727,19 @@ class Simulator:
             if self._pw_flying():
                 msg["gnc"] = None          # the unpowered guidance has not started yet: no plan to show
         return msg
+
+    def _reach(self, o):
+        """Glide range for the map: "r" is the still-air ground distance [m] straight ahead to the runway's
+        elevation, flown at the best lift-to-drag ratio with the flare's energy kept back (the estimate of the
+        guidance's own best-range mode, guidance_scpmpc._maxrange_aim), "turn" the turn radius [m] at 40 deg
+        of bank - every radian turned costs about that much of the range."""
+        if any(self.gear.wow) or self._pw_flying() or self.status in ("CRASHED", "STOPPED"):
+            return None
+        pm, mach = self._spawn_pm, o["mach"]
+        ldb = float(pm.ld_best(mach))
+        ld = 0.9 * (ldb if mach < 0.9 else 0.5 * (ldb + float(pm.ld_best(0.6))))
+        eh = float(self.x[2]) - self.terrain.rwy_elev + o["V"] ** 2 / (2.0 * o["g"])
+        return {"r": float(max(eh - 600.0, 0.0) * ld), "turn": float(o["V"] ** 2 / (o["g"] * math.tan(40.0 * D2R)))}
 
     def _gnc_telemetry(self):
         f = getattr(self.guidance, "telemetry", None)
