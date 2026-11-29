@@ -48,7 +48,7 @@ const HEAD_L = [V(-0.12, 0.18, -0.70), V(0.22, 0.28, -0.55), V(0.46, 0.32, -0.18
 const SILL = [...SILL_L, mz(SILL_L[2]), mz(SILL_L[1]), mz(SILL_L[0])];
 const HEAD = [...HEAD_L, mz(HEAD_L[2]), mz(HEAD_L[1]), mz(HEAD_L[0])];
 // half widths of the posts (a little slimmer than the structure drawings: they frame the view, not fill it)
-const POST_W = [0.046, 0.036, 0.031, 0.027, 0.031, 0.036, 0.046];
+const POST_W = [0.034, 0.026, 0.022, 0.019, 0.022, 0.026, 0.034];
 const CABIN_C = V(0.05, -0.20, CL);                 // a point inside the cabin (orientation reference)
 const FLOOR = -1.27;                                // eye ~50 in above the flight deck floor
 
@@ -325,19 +325,16 @@ class OccGrid {
 }
 
 // ------------------------------------------------------------------ panel MDU assignment (entry / landing)
-// game: the large-format page the unit shows while the game mode is flown (ui/meds.js GAME_PAGES): flight data and
-// the map in front of the commander, "what next" in the middle of the centre panel, landing and systems on its top
-// row (gameTop: the units of the 512 page square the glareshield hides from the seat; the page is drawn under it)
 const MDU_SPECS = {
-  CDR1: { port: 'CDR 1', idp: 1, page: 'PFD', menu: 'FLT', res: 768, always: true, game: 'GFLT' },
-  CDR2: { port: 'CDR 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 768, rng: 2, game: 'GNAV' },
-  CRT1: { port: 'CRT 1', idp: 1, page: 'VSIT', menu: 'DPS', res: 640, game: 'GLND', gameTop: 110 },
-  CRT3: { port: 'CRT 3', idp: 3, page: 'GSUM', menu: 'DPS', res: 640, game: 'GNOW' },
-  CRT2: { port: 'CRT 2', idp: 2, page: 'HZS', menu: 'DPS', res: 640, game: 'GSYS', gameTop: 110 },
-  MFD1: { port: 'MFD 1', idp: 1, page: 'SPI', menu: 'SUB', res: 512, rate: 0.4, game: 'GSYS' },
-  MFD2: { port: 'MFD 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 4, sw: { orient: 1 }, rate: 0.5, game: 'GNAV' },
-  PLT1: { port: 'PLT 1', idp: 2, page: 'PFD', menu: 'FLT', res: 512, rate: 0.4, game: 'GFLT' },
-  PLT2: { port: 'PLT 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 3, rate: 0.5, game: 'GNOW' },
+  CDR1: { port: 'CDR 1', idp: 1, page: 'PFD', menu: 'FLT', res: 768, always: true },
+  CDR2: { port: 'CDR 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 768, rng: 2 },
+  CRT1: { port: 'CRT 1', idp: 1, page: 'VSIT', menu: 'DPS', res: 640 },
+  CRT3: { port: 'CRT 3', idp: 3, page: 'GSUM', menu: 'DPS', res: 640 },
+  CRT2: { port: 'CRT 2', idp: 2, page: 'HZS', menu: 'DPS', res: 640 },
+  MFD1: { port: 'MFD 1', idp: 1, page: 'SPI', menu: 'SUB', res: 512, rate: 0.4 },
+  MFD2: { port: 'MFD 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 4, sw: { orient: 1 }, rate: 0.5 },
+  PLT1: { port: 'PLT 1', idp: 2, page: 'PFD', menu: 'FLT', res: 512, rate: 0.4 },
+  PLT2: { port: 'PLT 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 3, rate: 0.5 },
 };
 const REFLECT_MDUS = ['CDR1', 'CDR2', 'CRT1', 'CRT3', 'CRT2', 'MFD1'];
 
@@ -458,6 +455,12 @@ export class Cockpit {
       mesh.receiveShadow = true;
       mesh.name = 'cockpit-' + k;
       this.meshes.push(mesh); this.group.add(mesh);
+    }
+    this.combParts = [];
+    if (this._combAcc.n) {
+      const mesh = new THREE.Mesh(this._combAcc.build(), M.black);
+      mesh.castShadow = false; mesh.receiveShadow = true; mesh.name = 'cockpit-combiner';
+      this.meshes.push(mesh); this.group.add(mesh); this.combParts.push(mesh);
     }
     for (const pm of this.panelMeshes) { this.meshes.push(pm); this.group.add(pm); }
     for (const sm of this.screenMeshes) { this.meshes.push(sm); this.group.add(sm); }
@@ -916,6 +919,8 @@ export class Cockpit {
   _buildHud() {
     const A = this.A;
     this.huds = [];
+    // (the combiner frames go into a mesh of their own: setCombiner() takes them and the glass out of the view)
+    const F = this._combAcc = new Acc();
     for (const zc of [0, 2 * CL]) {
       // combiner glass above the glareshield lip, in the pilot's line of sight, tilted back
       const w = 0.20, yb = -0.104, yt = 0.068, xb = 0.665, xt = 0.612;
@@ -923,8 +928,8 @@ export class Cockpit {
       const smp = this._sample(V(0.64, 0.0, zc), V(-1, 0, 0));
       const fz = (p, dz) => p.clone().add(V(0, 0, dz));
       // frame: side posts and top bar (black anodised), lower rail, projector housing on the glareshield
-      for (const sg of [-1, 1]) this._bar(A.black, fz(V(xb + 0.006, yb - 0.016, zc), sg * (w / 2 + 0.006)), fz(V(xt + 0.002, yt + 0.004, zc), sg * (w / 2 + 0.006)), 0.0038, smp);
-      this._bar(A.black, V(xt + 0.002, yt + 0.004, zc - w / 2 - 0.006), V(xt + 0.002, yt + 0.004, zc + w / 2 + 0.006), 0.0034, smp);
+      for (const sg of [-1, 1]) this._bar(F, fz(V(xb + 0.006, yb - 0.016, zc), sg * (w / 2 + 0.006)), fz(V(xt + 0.002, yt + 0.004, zc), sg * (w / 2 + 0.006)), 0.0022, smp);
+      this._bar(F, V(xt + 0.002, yt + 0.004, zc - w / 2 - 0.006), V(xt + 0.002, yt + 0.004, zc + w / 2 + 0.006), 0.0022, smp);
       A.black.geom(rrBox(0.12, 0.026, w + 0.04, 0.008, 0.004), new THREE.Matrix4().setPosition(V(0.775, -0.148, zc)), { smp });    // projector housing (inside the glareshield)
       this.huds.push({ corners });
     }
@@ -1138,9 +1143,10 @@ export class Cockpit {
       acc.patch(pts[0], pts[1], pts[2], pts[3], { toward: V(0, 0, 0), su: 1, sv: 1 });
       const m = new THREE.Mesh(acc.build(), mat); m.renderOrder = order; m.frustumCulled = false;
       this.glassGroup.add(m);
+      return m;
     };
     for (const w of this.apertures) add(w.inner, this.glassMat, 1);
-    for (const h of this.huds) add(h.corners, this.combMat, 2);
+    for (const h of this.huds) this.combParts.push(add(h.corners, this.combMat, 2));
     // rain on the outer panes (physical drop simulation + refraction)
     this.rain = new WindshieldRain(this.apertures);
   }
@@ -1297,6 +1303,14 @@ export class Cockpit {
     renderer.autoClear = ac;
   }
 
+  /** The HUD combiners (frame and glass) in or out of the view: out while the game mode draws its symbology over
+   *  the whole windshield, so nothing stands in the view over the nose. */
+  setCombiner(on) {
+    if (!this.built || this._combOn === on) return;
+    this._combOn = on;
+    for (const m of this.combParts || []) m.visible = on;
+  }
+
   /** screen-space polygon of the commander's HUD combiner (for clipping the HUD symbology) */
   hudClip(camera0, W, H) {
     if (!this.built) return null;
@@ -1311,13 +1325,18 @@ export class Cockpit {
     return pts;
   }
 
-  /** screen point [x, y] of the glareshield lip straight ahead of the commander: the bottom of the outside view
-   *  (the game mode's windshield HUD, ui/hud.js drawDeckHud, lays itself out above it) */
+  /** screen point [x, y] of the bottom edge of the outside view straight ahead of the commander - the glareshield
+   *  lip or the window sill, whichever the eye sees higher (the full-screen HUD, ui/hud.js, stays above it) */
   lipPoint(W, H) {
     if (!this.built) return null;
-    const p = V(LIP.x, LIP.y, 0).applyMatrix4(this.group.matrixWorld).project(this.cam);
-    if (p.z > 1 || p.z < -1) return null;
-    return [(p.x * 0.5 + 0.5) * W, (1 - (p.y * 0.5 + 0.5)) * H];
+    let best = null;
+    for (const q of [V(LIP.x, LIP.y, 0), V(0.955, -0.19, 0)]) {
+      const p = q.applyMatrix4(this.group.matrixWorld).project(this.cam);
+      if (p.z > 1 || p.z < -1) continue;
+      const y = (1 - (p.y * 0.5 + 0.5)) * H;
+      if (!best || y < best[1]) best = [(p.x * 0.5 + 0.5) * W, y];
+    }
+    return best;
   }
 
   /** click on an MDU edge key: ray in world space */

@@ -19,8 +19,6 @@
 //   MDU STATUS MEDS maintenance page
 // The orbiter cockpit uses feet, knots and nautical miles, so the displays do too.
 
-import { reachOutline } from './hud.js';
-
 const D2R = Math.PI / 180, R2D = 180 / Math.PI;
 const FT = 3.28084, KT = 1.943844, NM = 1 / 1852;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -278,14 +276,7 @@ const PAGES = {
   VSIT: { title: 'VERT SIT', hz: 1, draw: drawVertSit, dps: true },
   GSUM: { title: 'GNC SUMM', hz: 1, draw: drawGncSumm, dps: true },
   MAINT: { title: 'MDU STATUS', hz: 2, draw: drawMaint },
-  // game mode (ui/flightsim.js): large-format pages, see "game-mode pages" below; sig: redraw only when it changes
-  GFLT: { title: '飞行', hz: 5, draw: drawGameFlt, game: true },
-  GNAV: { title: '导航', hz: 2.5, draw: drawGameNav, game: true },
-  GNOW: { title: '下一步', hz: 2.5, draw: drawGameNow, sig: sigGameNow, game: true },
-  GSYS: { title: '系统', hz: 1, draw: drawGameSys, sig: sigGameSys, game: true },
-  GLND: { title: '着陆', hz: 2.5, draw: drawGameLnd, sig: sigGameLnd, game: true },
 };
-const GAME_PAGES = ['GFLT', 'GNAV', 'GNOW', 'GLND', 'GSYS'];
 
 // ------------------------------------------------------------------ edge-key legends (bottom of every display)
 // MEDS menu area as flown (USA005512 fig. 3-7): cyan rule, cyan menu title under it, each legend in a
@@ -1570,362 +1561,6 @@ function drawPollFail(g) {
   T(g, 'IDP NOT RESPONDING', 256, 280, 13, COL.mag, 'center');
 }
 
-// =========================================================================================== game-mode pages
-// Large-format pages for the game mode (ui/flightsim.js), on the flight-deck MDUs while it is flown.  They are read
-// from the seat at ~150-190 px on the screen, so each carries a few items: numerals of 80-90 units (of 512), labels
-// of 30+, Chinese text, no edge-key menu (any edge key steps to the next page).  Metric like the rest of the game
-// mode (m, m/s, km), speed in KEAS knots as on the HUD.  d: as Meds.update (st, deck = flightsim.deck { cue, warn,
-// why, atc }, marks = flightsim.navMarks, reach = flightsim.reach, runway).
-const GF = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
-const GN = '"Bahnschrift", "DIN Alternate", "Segoe UI", Arial, sans-serif';
-const GC = { lab: '#8fd3ff', txt: '#f4f6f2', ok: '#5cff8c', amb: '#ffc23a', red: '#ff4a3c', dim: '#7d8a92', rule: 'rgba(120,200,255,0.30)', head: '#0b1822', mag: '#ff5cf2', cyan: '#7fe3ff' };
-const PHASE_ZH = { ACQ: '截获', HAC: '转弯对准', PRF: '预末段', MAXRANGE: '最大航程', HOLD: '等待', OGS: '外下滑道', PREFLARE: '拉起', IGS: '内下滑道', FLARE: '拉平' };
-
-function gT(g, s, x, y, px, col = GC.txt, align = 'left', wt = 700, f = GF) {
-  g.font = `${wt} ${px}px ${f}`; g.fillStyle = col; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(s, x, y);
-}
-/** text shrunk to fit maxW */
-function gFit(g, s, x, y, px, maxW, col = GC.txt, align = 'left', wt = 700, f = GF) {
-  g.font = `${wt} ${px}px ${f}`;
-  const tw = g.measureText(s).width;
-  gT(g, s, x, y, tw > maxW ? Math.max(px * 0.55, px * maxW / tw) : px, col, align, wt, f);
-}
-function gHead(g, title, right = '', col = GC.txt) {
-  g.fillStyle = GC.head; g.fillRect(0, 0, 512, 66);
-  gT(g, title, 18, 48, 40, GC.lab);
-  if (right) gFit(g, right, 496, 47, 32, 330, col, 'right');
-  g.fillStyle = GC.rule; g.fillRect(0, 66, 512, 2);
-}
-/** wrap (mostly Chinese) text to maxW, preferring a break after a separator */
-function gWrap(g, s, maxW, px, wt = 700) {
-  g.font = `${wt} ${px}px ${GF}`;
-  const out = [];
-  let cur = '';
-  for (const ch of String(s || '')) {
-    if (cur && g.measureText(cur + ch).width > maxW) {
-      const m = Math.max(cur.lastIndexOf(' '), cur.lastIndexOf('，'), cur.lastIndexOf('·'), cur.lastIndexOf('：'), cur.lastIndexOf('、'), cur.lastIndexOf('—'));
-      if (m > cur.length * 0.45) { out.push(cur.slice(0, m + 1).trim()); cur = cur.slice(m + 1).trimStart() + ch; } else { out.push(cur); cur = ch; }
-    } else cur += ch;
-  }
-  if (cur.trim()) out.push(cur.trim());
-  return out;
-}
-function gBar(g, x, y, w, h, f, col, mark = null) {
-  g.fillStyle = 'rgba(255,255,255,0.09)'; g.fillRect(x, y, w, h);
-  g.fillStyle = col; g.fillRect(x, y, w * clamp(fin(f) ? f : 0, 0, 1), h);
-  g.strokeStyle = 'rgba(255,255,255,0.4)'; g.lineWidth = 2; g.strokeRect(x + 1, y + 1, w - 2, h - 2);
-  if (fin(mark)) {
-    const mx = x + w * clamp(mark, 0, 1);
-    g.fillStyle = GC.amb; g.beginPath(); g.moveTo(mx, y - 1); g.lineTo(mx - 10, y - 15); g.lineTo(mx + 10, y - 15); g.closePath(); g.fill();
-  }
-}
-function gNoData(g, title) { gHead(g, title); gT(g, '无数据', 256, 290, 52, GC.dim, 'center'); }
-const gWarnLvl = (d, id) => (d.deck?.warn || []).find((x) => x.id === id)?.level || 0;
-/** distance to the threshold of the runway in use [m] */
-function gDist(st) {
-  const dt = st.rwy?.dist_thr || {}, v = Object.values(dt).filter(fin);
-  return dt[st.gnc?.rwy] ?? (v.length ? Math.min(...v) : Math.hypot(st.pos[0], st.pos[1]));
-}
-const gKm = (m) => (!fin(m) ? '—' : m < 9950 ? (m / 1000).toFixed(1) : String(Math.round(m / 1000)));
-const gMeters = (h) => (!fin(h) ? '—' : h < 100 ? Math.max(0, h).toFixed(h < 10 ? 1 : 0) : String(Math.round(h)));
-/** landing heading of the runway in use [deg] (the end number, else the runway's own heading) */
-function gRwyHdg(st, rw) {
-  const n = parseInt(st.gnc?.rwy, 10);
-  return fin(n) && n > 0 ? n * 10 : (rw?.heading_deg ?? 0);
-}
-
-// ---- 飞行: speed, height, vertical speed (left); attitude, bank, load factor, alpha (right)
-function drawGameFlt(g, w, d) {
-  const st = d.st, a = st?.air;
-  if (!a) { gNoData(g, '飞行'); return; }
-  const gnc = st.gnc || {}, wn = st.warn || {}, manual = st.mode === 'MANUAL';
-  const ph = PHASE_ZH[gnc.sub] || (st.status === 'TAKEOFF' ? '起飞' : /ROLL/.test(`${gnc.phase} ${st.status}`) ? '滑跑' : st.pw && !st.pw.glide ? '动力飞行' : '');
-  gHead(g, '飞行', `${ph ? `${ph} · ` : ''}${manual ? '手动' : '自动'}`, manual ? GC.txt : GC.ok);
-  const row = (y, lab, unit, val, col) => {
-    gT(g, lab, 16, y - 50, 34, GC.lab);
-    gT(g, unit, 16, y - 8, 28, GC.dim, 'left', 600);
-    gFit(g, val, 326, y, 90, 220, col, 'right', 700, GN);
-  };
-  const air = !st.inc?.airdata_bad, keas = air ? w.hold('g.keas', a.keas, 5) : NaN;
-  row(168, '速度', 'kt', fin(keas) ? String(Math.round(keas)) : air ? '—' : '---',
-    wn.valid && (wn.overspeed || wn.stall) ? GC.red : gWarnLvl(d, 'slow') ? GC.amb : GC.txt);
-  row(292, '高度', 'm', gMeters(w.hold('g.h', a.agl_gear ?? a.agl, 5)), gWarnLvl(d, 'gear') ? GC.red : GC.txt);
-  const vs = w.hold('g.vs', a.vs, 5), vsCol = gWarnLvl(d, 'pullup') ? GC.red : gWarnLvl(d, 'sink') ? GC.amb : GC.txt;
-  row(416, '升降', 'm/s', fin(vs) ? (Math.abs(vs) < 10 ? Math.abs(vs).toFixed(1) : String(Math.round(Math.abs(vs)))) : '—', vsCol);
-  if (fin(vs) && Math.abs(vs) > 0.05) tri(g, 122, vs > 0 ? 372 : 398, 24, vs > 0 ? 'up' : 'down', vsCol);
-  g.fillStyle = GC.rule; g.fillRect(12, 186, 316, 2); g.fillRect(12, 310, 316, 2);
-  // attitude: sky / ground ball, bank pointer, fixed aircraft symbol
-  const cx = 424, cy = 168, r = 76, ppd = r / 32;
-  const th = fin(a.theta) ? a.theta : 0, ph2 = fin(a.phi) ? a.phi : (a.bank ?? 0);
-  g.save();
-  g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.clip();
-  g.translate(cx, cy); g.rotate(-ph2 * D2R);
-  const hy = clamp(th * ppd, -2 * r, 2 * r);
-  g.fillStyle = '#1d6db4'; g.fillRect(-2 * r, -3 * r, 4 * r, 3 * r + hy);
-  g.fillStyle = '#7a4a1e'; g.fillRect(-2 * r, hy, 4 * r, 3 * r);
-  g.strokeStyle = '#fff'; g.lineWidth = 3; line(g, -2 * r, hy, 2 * r, hy);
-  g.lineWidth = 2;
-  for (let p = -30; p <= 30; p += 10) { if (p) { const y = hy - p * ppd, L = 22; line(g, -L, y, L, y); } }
-  g.restore();
-  g.strokeStyle = 'rgba(255,255,255,0.6)'; g.lineWidth = 3; g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.stroke();
-  g.strokeStyle = GC.amb; g.lineWidth = 6; g.lineCap = 'round';
-  g.beginPath(); g.moveTo(cx - 46, cy); g.lineTo(cx - 16, cy); g.lineTo(cx - 8, cy + 10); g.moveTo(cx + 46, cy); g.lineTo(cx + 16, cy); g.lineTo(cx + 8, cy + 10); g.stroke();
-  g.fillStyle = GC.amb; g.beginPath(); g.arc(cx, cy, 5, 0, 2 * Math.PI); g.fill();
-  g.lineCap = 'butt';
-  // bank pointer on the rim
-  g.save(); g.translate(cx, cy); g.rotate(-ph2 * D2R); tri(g, 0, -r + 12, 11, 'up', '#fff'); g.restore();
-  // bank, load factor, alpha
-  const bankCol = gWarnLvl(d, 'bank') ? GC.amb : GC.txt;
-  const kv = (y, lab, val, col = GC.txt) => { gT(g, lab, 346, y, 30, GC.lab); gFit(g, val, 500, y, 48, 100, col, 'right', 700, GN); };
-  kv(304, '坡度', fin(ph2) ? `${Math.round(Math.abs(w.hold('g.phi', ph2, 5)))}°` : '—', bankCol);
-  kv(364, '过载', fin(a.nz) ? `${w.hold('g.nz', a.nz, 4).toFixed(1)}g` : '—');
-  kv(424, '迎角', fin(a.alpha) ? `${Math.round(w.hold('g.al', a.alpha, 4))}°` : '—', gWarnLvl(d, 'alpha') || gWarnLvl(d, 'stall') ? GC.amb : GC.txt);
-  // bottom line: engines and fuel under power, otherwise groundspeed / Mach
-  g.fillStyle = GC.rule; g.fillRect(0, 446, 512, 2);
-  const p = st.pw, gsKt = fin(a.gs) ? a.gs * KT : NaN;
-  const bottom = p && p.eng && !p.glide
-    ? `推力 ${Math.round(p.eng.n.reduce((t, v) => t + v, 0) / p.eng.n.length)}% · 燃油 ${(p.fuel / 1000).toFixed(1)} t`
-    : `地速 ${fin(gsKt) ? Math.round(w.hold('g.gs', gsKt, 4)) : '—'} kt${fin(a.mach) && a.mach > 0.5 ? ` · M ${a.mach.toFixed(2)}` : ''}`;
-  gFit(g, bottom, 256, 494, 34, 490, GC.txt, 'center');
-}
-
-// ---- 导航: distance and bearing to where to fly, a track-up map with the runway, the target and the glide range
-function drawGameNav(g, w, d) {
-  const st = d.st, a = st?.air;
-  if (!a || !st.pos) { gNoData(g, '导航'); return; }
-  const gnc = st.gnc || {}, rw = d.runway;
-  gHead(g, '导航', gnc.rwy ? `跑道 ${gnc.rwy}` : '');
-  const marks = d.marks || [];
-  const tgt = marks.find((m) => m.next) || marks[0] || null;
-  const isRwy = !tgt || (tgt.e === 0 && tgt.n === 0);
-  const te = tgt ? tgt.e : 0, tn = tgt ? tgt.n : 0;
-  const de = te - st.pos[0], dn = tn - st.pos[1];
-  const dist = w.hold('n.d', isRwy ? gDist(st) : Math.hypot(de, dn), 2.5);
-  const trk = fin(a.track) ? a.track : 0, brg = wrap360(Math.atan2(de, dn) * R2D), rel = wrap180(brg - trk);
-  // distance, then which way to turn for it
-  gT(g, '距离', 16, 112, 32, GC.lab);
-  gFit(g, gKm(dist), 236, 162, 84, 150, GC.txt, 'right', 700, GN);
-  gT(g, 'km', 244, 162, 30, GC.dim, 'left', 600);
-  gT(g, '方位', 300, 112, 32, GC.lab);
-  const relH = w.hold('n.rel', rel, 2.5);
-  const turn = Math.abs(relH) < 4 ? ['正前', GC.ok] : [`${relH > 0 ? '右' : '左'} ${Math.round(Math.abs(relH))}°`, Math.abs(relH) > 90 ? GC.amb : GC.txt];
-  gFit(g, turn[0], 500, 160, 56, 200, turn[1], 'right');
-  gFit(g, `${tgt ? tgt.name : '跑道'} · 航向 ${pad(Math.round(brg) % 360, 3)}°`, 16, 206, 28, 480, GC.dim, 'left', 600);
-  g.fillStyle = GC.rule; g.fillRect(0, 222, 512, 2);
-  // track-up map: vehicle at the bottom middle, range to fit the target
-  const X0 = 256, Y0 = 492, Rpx = 250;
-  const R = [1, 2, 5, 10, 20, 40, 80, 160, 320, 640].find((r) => r * 1000 * 0.9 >= Math.hypot(de, dn)) || 640;
-  const s = Rpx / (R * 1000), ct = Math.cos(trk * D2R), sn = Math.sin(trk * D2R);
-  const P = (e, n) => { const x = e - st.pos[0], y = n - st.pos[1]; return [X0 + (x * ct - y * sn) * s, Y0 - (x * sn + y * ct) * s]; };
-  g.save();
-  g.beginPath(); g.rect(0, 226, 512, 286); g.clip();
-  g.strokeStyle = 'rgba(143,211,255,0.35)'; g.lineWidth = 2;
-  for (const f of [0.5, 1]) { g.beginPath(); g.arc(X0, Y0, Rpx * f, Math.PI, 2 * Math.PI); g.stroke(); }
-  gT(g, `${R} km`, X0 + Rpx * 0.72, Y0 - Rpx * 0.72 - 6, 26, GC.lab, 'left', 600);
-  // runway with its extended centreline on the approach side
-  if (rw && rw.center_en) {
-    const hL = gRwyHdg(st, rw) * D2R, ux = Math.sin(hL), uy = Math.cos(hL), L2 = rw.length / 2, c = rw.center_en;
-    const t0 = P(c[0] - ux * L2, c[1] - uy * L2), t1 = P(c[0] + ux * L2, c[1] + uy * L2), ext = P(c[0] - ux * (L2 + 15000), c[1] - uy * (L2 + 15000));
-    g.setLineDash([10, 10]); g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 2; line(g, t0[0], t0[1], ext[0], ext[1]); g.setLineDash([]);
-    g.strokeStyle = '#fff'; g.lineWidth = Math.max(9, rw.width * s); g.lineCap = 'butt'; line(g, t0[0], t0[1], t1[0], t1[1]);
-    g.fillStyle = GC.ok; g.beginPath(); g.arc(t0[0], t0[1], 7, 0, 2 * Math.PI); g.fill();
-  }
-  // glide range (dashed; red when the runway is outside it)
-  if (d.reach && fin(d.reach.r)) {
-    const pts = reachOutline(d.reach);
-    g.setLineDash([12, 9]); g.strokeStyle = d.reach.ok ? 'rgba(92,255,140,0.75)' : GC.red; g.lineWidth = 3;
-    g.beginPath(); pts.forEach(([f, r], i) => { const x = X0 + r * s, y = Y0 - f * s; if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.stroke(); g.setLineDash([]);
-  }
-  // the targets: the next one magenta with a line to it
-  for (const m of marks) {
-    const q = P(m.e, m.n), col = m.next ? GC.mag : '#fff';
-    if (m.next) { g.setLineDash([8, 8]); g.strokeStyle = 'rgba(255,76,245,0.7)'; g.lineWidth = 3; line(g, X0, Y0, q[0], q[1]); g.setLineDash([]); }
-    if (!(m.e === 0 && m.n === 0)) {
-      g.strokeStyle = col; g.lineWidth = 4; g.beginPath(); g.moveTo(q[0], q[1] - 13); g.lineTo(q[0] + 13, q[1]); g.lineTo(q[0], q[1] + 13); g.lineTo(q[0] - 13, q[1]); g.closePath(); g.stroke();
-    }
-  }
-  g.restore();
-  // own vehicle
-  g.fillStyle = GC.amb; g.beginPath(); g.moveTo(X0, Y0 - 22); g.lineTo(X0 + 14, Y0 + 12); g.lineTo(X0, Y0 + 4); g.lineTo(X0 - 14, Y0 + 12); g.closePath(); g.fill();
-  if (d.reach) gT(g, d.reach.ok ? '滑翔可达' : '滑不到跑道', 12, 262, 30, d.reach.ok ? GC.ok : GC.red, 'left', 700);
-}
-
-// ---- 下一步: warnings, the situation and what to do about it, the cue, the newest tower message
-function sigGameNow(w, d) {
-  const k = d.deck;
-  if (!k) return 'none';
-  const at = k.atc?.length ? k.atc[k.atc.length - 1] : null;
-  const flash = (k.warn || []).some((x) => x.level >= 2) ? Math.floor(performance.now() / 500) % 2 : 0;
-  return JSON.stringify([k.cue, (k.warn || []).map((x) => `${x.id}${x.level}${x.zh}`), k.why || null, at, flash]);
-}
-function drawGameNow(g, w, d) {
-  const k = d.deck || {}, warn = k.warn || [], why = Array.isArray(k.why) ? k.why : [];
-  const atc = Array.isArray(k.atc) && k.atc.length ? k.atc[k.atc.length - 1] : null;
-  const top = warn[0];
-  gHead(g, '下一步', top ? `${top.level >= 2 ? '警告' : '注意'}${warn.length > 1 ? ` ${warn.length} 条` : ''}` : '正常', top ? (top.level >= 2 ? GC.red : GC.amb) : GC.ok);
-  const yMax = atc ? 392 : 506;
-  let y = 80;
-  // warnings: a coloured box each, the English call and what to do (two at most)
-  const flash = Math.floor(performance.now() / 500) % 2 === 0;
-  for (const x of warn.slice(0, 2)) {
-    const red = x.level >= 2, ink = red ? '#fff' : '#1c1405';
-    const zl = gWrap(g, x.zh || '', 466, 30).slice(0, 2), bh = 60 + zl.length * 38;
-    if (y + bh > yMax) break;
-    g.fillStyle = red ? 'rgba(196,28,20,0.95)' : 'rgba(255,186,52,0.95)'; g.fillRect(8, y, 496, bh);
-    if (red && flash) { g.strokeStyle = '#fff'; g.lineWidth = 4; g.strokeRect(10, y + 2, 492, bh - 4); }
-    gFit(g, x.text, 22, y + 44, 40, 468, ink, 'left', 700, GN);
-    zl.forEach((l, i) => gT(g, l, 22, y + 82 + i * 38, 30, ink));
-    y += bh + 8;
-  }
-  // what is going on and what to do about it (flightsim deck.why), then the cue line
-  for (const x of why.slice(0, 2)) {
-    const col = x.level >= 2 ? GC.red : x.level >= 1 ? GC.amb : GC.lab;
-    const cl = gWrap(g, x.cause || '', 480, 30).slice(0, 2), al = x.act ? gWrap(g, `→ ${x.act}`, 480, 32).slice(0, 2) : [];
-    if (y + 12 + (cl.length + al.length) * 38 > yMax) break;
-    y += 8;
-    cl.forEach((l) => { y += 36; gT(g, l, 16, y, 30, col); });
-    al.forEach((l) => { y += 38; gT(g, l, 16, y, 32, GC.txt); });
-    y += 6;
-  }
-  const cue = typeof k.cue === 'string' ? k.cue.trim() : '';
-  if (cue) {
-    // as large as the room left allows (a short cue alone on the page: big)
-    let px = why.length || warn.length ? 36 : 62, cl = gWrap(g, cue, 484, px);
-    while (px > 26 && (cl.length > 3 || y + 14 + cl.length * px * 1.25 > yMax)) { px -= 2; cl = gWrap(g, cue, 484, px); }
-    if (y + 20 + px * 1.2 < yMax) {
-      y += 14; g.fillStyle = GC.rule; g.fillRect(12, y - 6, 488, 2);
-      for (const l of cl) { if (y + px * 1.25 > yMax) break; y += px * 1.25; gT(g, l, 16, y, px, GC.ok); }
-    }
-  } else if (!warn.length && !why.length) gT(g, '跟上指引，保持', 256, 250, 44, GC.ok, 'center');
-  // tower, at the bottom
-  if (atc) {
-    g.fillStyle = GC.rule; g.fillRect(0, 400, 512, 2);
-    gT(g, '塔台', 16, 444, 30, GC.cyan);
-    gWrap(g, atc.text, 404, 30, 600).slice(0, 2).forEach((l, i) => gT(g, l, 96, 444 + i * 40, 30, GC.cyan, 'left', 600));
-  }
-}
-
-// ---- 系统: hydraulics, APUs, propellant tanks (or the jet engines and their fuel), mass and CG
-function sigGameSys(w, d) {
-  const s = d.st?.sys, p = d.st?.pw;
-  return JSON.stringify([s ? [s.hyd, (s.apu || []).map((x) => [x.on, x.dead, x.failed, x.leak, Math.round(x.fuel * 2), x.p > 0.6, x.min !== null && x.min < 0.6]),
-    s.tank ? Object.values(s.tank).map((v) => Math.round(v / 10)) : null, Math.round((s.mass || 0) / 100), s.cg?.state] : null,
-  p?.eng ? [p.eng.n.map((v) => Math.round(v)), p.eng.run, p.eng.failed, Math.round(p.fuel / 50), p.glide] : null]);
-}
-function drawGameSys(g, w, d) {
-  const st = d.st, s = st?.sys;
-  if (!s) { gNoData(g, '系统'); return; }
-  const hyd = s.hyd ?? 3;
-  gHead(g, '系统', `液压 ${hyd}/3`, hyd >= 3 ? GC.ok : hyd === 2 ? GC.amb : GC.red);
-  let y = 80;
-  const p = st.pw, jet = p && p.eng && !p.glide;
-  if (p && p.eng) {
-    // the four engines: N1, or stopped / failed
-    const names = ['左外', '左内', '右内', '右外'];
-    p.eng.n.forEach((n, i) => {
-      const x = 8 + i * 125, bad = p.eng.failed[i], run = p.eng.run[i];
-      g.fillStyle = bad ? 'rgba(196,28,20,0.85)' : 'rgba(255,255,255,0.06)'; g.fillRect(x, y, 119, 104);
-      gT(g, names[i], x + 60, y + 34, 28, GC.lab, 'center');
-      gFit(g, bad ? '失效' : run ? `${Math.round(n)}%` : '停车', x + 60, y + 88, 44, 110, bad ? '#fff' : run ? GC.txt : GC.dim, 'center', 700, bad || !run ? GF : GN);
-    });
-    y += 116;
-    const lowF = p.fuel < 1200;
-    gT(g, '燃油', 16, y + 34, 30, GC.lab);
-    gBar(g, 96, y + 8, 236, 30, p.cap > 0 ? p.fuel / p.cap : 0, lowF ? GC.red : p.fuel < 3000 ? GC.amb : GC.ok);
-    gT(g, `${(p.fuel / 1000).toFixed(1)} t`, 500, y + 36, 34, lowF ? GC.red : GC.txt, 'right', 700, GN);
-    y += 56;
-  }
-  // APUs: fuel gauge (30 kg full scale), state
-  (s.apu || []).forEach((x, i) => {
-    const rowH = jet ? 50 : 60, yy = y + i * rowH;
-    const st2 = x.failed ? ['故障', GC.red] : x.dead ? ['耗尽', GC.red] : x.leak ? ['漏油', GC.amb] : x.on ? [x.p > 0.6 ? '运行' : '启动中', x.p > 0.6 ? GC.ok : GC.amb] : ['已关', GC.dim];
-    gT(g, `APU${i + 1}`, 16, yy + 36, 30, GC.lab, 'left', 700, GN);
-    gBar(g, 108, yy + 12, 150, 28, x.fuel / 30, x.dead || (x.min !== null && x.min < 0.6) ? GC.red : x.fuel < 4 ? GC.amb : '#9fdcff');
-    gT(g, `${x.fuel > 12 ? Math.round(x.fuel) : x.fuel.toFixed(1)}kg`, 270, yy + 37, 28, GC.txt, 'left', 600, GN);
-    gT(g, st2[0], 500, yy + 37, 30, st2[1], 'right');
-  });
-  y += (s.apu || []).length * (jet ? 50 : 60) + 6;
-  // propellant tanks (the CG is moved with them), when there is room
-  if (!(p && p.eng) && s.tank && s.cap) {
-    g.fillStyle = GC.rule; g.fillRect(0, y, 512, 2); y += 6;
-    for (const [key, lab] of [['fwd', '前舱'], ['aft_l', '后舱左'], ['aft_r', '后舱右']]) {
-      if (!fin(s.tank[key])) continue;
-      gT(g, lab, 16, y + 32, 28, GC.lab);
-      gBar(g, 124, y + 10, 220, 24, s.cap[key] ? s.tank[key] / s.cap[key] : 0, '#9fdcff');
-      gT(g, `${Math.round(s.tank[key])} kg`, 500, y + 33, 28, GC.txt, 'right', 600, GN);
-      y += 42;
-    }
-  }
-  // mass and CG
-  const cg = s.cg?.state, cgT = { ok: ['正常', GC.ok], fwd: ['偏前', GC.amb], aft: ['偏后', GC.amb], left: ['偏左', GC.amb], right: ['偏右', GC.amb] }[cg] || ['—', GC.dim];
-  g.fillStyle = GC.rule; g.fillRect(0, 452, 512, 2);
-  gT(g, '全机', 16, 496, 30, GC.lab);
-  gT(g, fin(s.mass) ? `${(s.mass / 1000).toFixed(1)} t` : '—', 92, 496, 36, GC.txt, 'left', 700, GN);
-  gT(g, '重心', 290, 496, 30, GC.lab);
-  gT(g, cgT[0], 500, 496, 34, cgT[1], 'right');
-}
-
-// ---- 着陆: gear, speedbrake (with the director's setting), chute and brakes, wind on the runway, energy / distance
-function sigGameLnd(w, d) {
-  const st = d.st;
-  if (!st) return '';
-  const gr = st.gear || {}, e = st.env || {}, g = st.gnc || {};
-  return JSON.stringify([Math.round((gr.pos || 0) * 20), gr.wow, gr.down_cmd, st.inc?.gear_fault, Math.round(st.surf?.speedbrake || 0), Math.round(st.fd?.speedbrake ?? -1),
-    (st.chute || 0) > 0.01, st.chute_jettisoned, (st.brakes || 0) > 0.05, st.inc?.tyre, g.rwy, Math.round(e.wind || 0), Math.round((e.dir || 0) / 5),
-    Math.round((g.energy_err ?? 0) / 25), /TAEM/.test(g.phase || ''), Math.round(gDist(st) / 100), st.status]);
-}
-function drawGameLnd(g, w, d) {
-  const st = d.st;
-  if (!st || !st.air) { gNoData(g, '着陆'); return; }
-  const gr = st.gear || {}, gnc = st.gnc || {}, inc = st.inc || {};
-  gHead(g, '着陆', gnc.rwy ? `跑道 ${gnc.rwy}` : '');
-  // gear: state and the three down lights
-  const gp = gr.pos ?? 0;
-  const gs = inc.gear_fault ? ['卡住', GC.red] : gp > 0.98 ? ['已放下', GC.ok] : gp > 0.02 ? ['放下中', GC.amb] : ['收起', gWarnLvl(d, 'gear') ? GC.red : GC.txt];
-  gT(g, '起落架', 16, 124, 34, GC.lab);
-  gT(g, gs[0], 140, 128, 52, gs[1]);
-  const lamp = (x, y, i) => {
-    const on = gp > 0.98, mv = gp > 0.02 && !on, wow = gr.wow?.[i];
-    g.fillStyle = inc.gear_fault ? GC.red : on ? (wow ? '#2ad26a' : GC.ok) : mv ? GC.amb : 'rgba(255,255,255,0.12)';
-    g.fillRect(x, y, 30, 30); g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 2; g.strokeRect(x + 1, y + 1, 28, 28);
-  };
-  lamp(434, 78, 0); lamp(400, 116, 1); lamp(468, 116, 2);
-  // speedbrake: position, the director's setting as a triangle
-  g.fillStyle = GC.rule; g.fillRect(0, 160, 512, 2);
-  const sb = st.surf?.speedbrake, sbF = fin(sb) ? sb / 98.6 : NaN;
-  gT(g, '减速板', 16, 210, 34, GC.lab);
-  gT(g, fin(sbF) ? `${Math.round(sbF * 100)}%` : '—', 500, 212, 52, fin(sbF) && sbF > 0.05 ? GC.amb : GC.txt, 'right', 700, GN);
-  gBar(g, 16, 232, 480, 26, sbF, GC.amb, fin(st.fd?.speedbrake) ? st.fd.speedbrake / 98.6 : null);
-  // chute and brakes
-  g.fillStyle = GC.rule; g.fillRect(0, 274, 512, 2);
-  const ch = st.chute_jettisoned ? ['已抛', GC.dim] : (st.chute || 0) > 0.01 ? ['展开', GC.ok] : ['收起', GC.txt];
-  const br = (st.brakes || 0) > 0.05 ? [inc.tyre ? `刹车 仅${inc.tyre === 'left' ? '右' : '左'}` : '刹车中', GC.ok] : ['松开', GC.txt];
-  gT(g, '减速伞', 16, 318, 30, GC.lab); gT(g, ch[0], 126, 320, 38, ch[1]);
-  gT(g, '刹车', 270, 318, 30, GC.lab); gFit(g, br[0], 500, 320, 38, 160, br[1], 'right');
-  // wind against the runway in use
-  g.fillStyle = GC.rule; g.fillRect(0, 336, 512, 2);
-  const e = st.env;
-  if (e && fin(e.wind)) {
-    const ang = (e.dir - gRwyHdg(st, d.runway)) * D2R, head = e.wind * Math.cos(ang), cross = e.wind * Math.sin(ang);
-    gT(g, '风', 16, 380, 30, GC.lab);
-    gT(g, `${e.wind.toFixed(0)} m/s · 来自 ${pad(Math.round(wrap360(e.dir)), 3)}°`, 64, 382, 34, GC.txt, 'left', 700);
-    const xw = Math.abs(cross) >= 0.5 ? `侧风 ${Math.abs(cross).toFixed(0)}（从${cross > 0 ? '右' : '左'}）` : '无侧风';
-    gT(g, `${xw} · ${head >= 0 ? '顶风' : '顺风'} ${Math.abs(head).toFixed(0)}`, 16, 424, 30, Math.abs(cross) > 8 || head < -3 ? GC.amb : GC.dim, 'left', 600);
-  } else gT(g, '风 —', 16, 382, 30, GC.dim);
-  // energy against the plan (TAEM), otherwise the distance to the threshold
-  g.fillStyle = GC.rule; g.fillRect(0, 442, 512, 2);
-  const ee = gnc.energy_err;
-  if (fin(ee) && /TAEM/.test(gnc.phase || '')) {
-    const t = ee > 150 ? ['偏高', GC.amb] : ee < -150 ? ['偏低', GC.amb] : ['正常', GC.ok];
-    gT(g, '能量', 16, 494, 30, GC.lab);
-    gT(g, `${ee >= 0 ? '+' : '−'}${Math.round(Math.abs(ee))} m`, 96, 496, 40, Math.abs(ee) > 600 ? GC.red : GC.txt, 'left', 700, GN);
-    gT(g, t[0], 500, 496, 38, t[1], 'right');
-  } else {
-    gT(g, '距跑道', 16, 494, 30, GC.lab);
-    gT(g, `${gKm(gDist(st))} km`, 500, 496, 40, GC.txt, 'right', 700, GN);
-  }
-}
-
 // =========================================================================================== window
 const WIN_SPECS = [
   { id: 'pfd', port: 'CDR 1', idp: 1, hotkey: 'F', label: 'PFD', page: 'PFD', menu: 'FLT', ctl: 'pfd' },
@@ -2154,14 +1789,9 @@ class MduWindow {
   }
   setCollapsed(c) { this.st.collapsed = c; this.el.classList.toggle('collapsed', c); this.dirty = true; this.m.save(); }
 
-  /** the page shown: a game-mode page while the game mode is flown (Meds.update), the unit's MEDS page otherwise */
-  page() { return PAGES[this._game || this.st.page]; }
-
   edgeKey(i) {
     this.keyFlash[i] = performance.now(); this.dirty = true;
     if (!this.st.power || this.booting()) return;
-    // game-mode page: any edge key steps to the next large-format page (the MEDS menu returns with the game mode)
-    if (this._game) { this._game = GAME_PAGES[(GAME_PAGES.indexOf(this._game) + 1) % GAME_PAGES.length]; this._sig = null; return; }
     const m = MENUS[this.st.menu], k = m && m.keys[i];
     if (!k) return;
     if (k.up) { this.st.menu = m.up || 'MAIN'; }
@@ -2198,15 +1828,9 @@ class MduWindow {
     if (!this.st.open || this.st.collapsed || !this.st.power) return;
     this.nowT = now;
     const g = this.g, boot = this.booting();
-    const page = this.page();
+    const page = PAGES[this.st.page];
     const flashing = this.keyFlash.some((t) => t && now - t < 160);
     if (!boot && !this.dirty && !flashing && now - this.lastDraw < 1000 / page.hz - 2) return;
-    // (a page with a signature is redrawn only when what it shows changed: no texture upload either)
-    if (page.sig && !boot && d.st) {
-      const sig = page.sig(this, d);
-      if (sig === this._sig && !flashing) { this.lastDraw = now; this.dirty = false; this._same = true; return; }
-      this._sig = sig;
-    }
     if (!boot && this.bootT0 !== null && !this.bitePass) { this.bitePass = true; this._syncUi(); }
     this._fpsN++; if (now - this._fpsT > 1000) { this.fps = this._fpsN * 1000 / (now - this._fpsT); this._fpsT = now; this._fpsN = 0; }
     this.lastDraw = now; this.dirty = false;
@@ -2216,9 +1840,6 @@ class MduWindow {
     if (boot) { drawBoot(g, this, (now - this.bootT0) / 1000); return; }
     drawBacklight(g);
     if (d.link === 'offline' && !d.st) { drawPollFail(g); drawKeyLegends(g, this); return; }
-    // (a unit whose top edge the glareshield hides from the seat shows its game page a size down, under that edge)
-    const top = this._game ? this.spec.gameTop || 0 : 0;
-    if (top) { const f = (512 - top) / 512; g.setTransform(this.scale * f, 0, 0, this.scale * f, this.scale * 256 * (1 - f), this.scale * top); }
     page.draw(g, this, d);
     // fade-in after the self test
     const since = (now - this.bootT0) / 1000 - BOOT_S;
@@ -2250,9 +1871,8 @@ export class PanelMdu extends MduWindow {
   setCollapsed() {}
   frame(d, now) {
     const before = this.lastDraw;
-    this._same = false;
     super.frame(d, now);
-    if ((this.lastDraw !== before && !this._same) || this.booting()) this.version++;
+    if (this.lastDraw !== before || this.booting()) this.version++;
   }
 }
 
@@ -2404,11 +2024,8 @@ export class Meds {
     if (d.cockpit && this.panel) {
       const due = [];
       for (const u of this.panel) {
-        // game mode: each unit shows its large-format page (spec.game) until the game mode ends
-        const on = !!d.game && !!u.spec.game;
-        if (u._gameOn !== on) { u._gameOn = on; u._game = on ? u.spec.game : null; u._sig = null; u.dirty = true; }
         if (!u.st.power) continue;
-        const late = now - u.lastDraw - 1000 / (u.page().hz * (u.spec.rate || 1));
+        const late = now - u.lastDraw - 1000 / (PAGES[u.st.page].hz * (u.spec.rate || 1));
         if (late >= 0 || u.dirty || u.booting() || u.keyFlash.some((t) => t && now - t < 160)) due.push([late + (u.spec.always ? 50 : 0), u]);
       }
       due.sort((a, b) => b[0] - a[0]);

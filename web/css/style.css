@@ -616,10 +616,6 @@ body.flightsim .toast { max-width: min(460px, 42vw); }
 #fs-impact.bird { animation: fsimpact 0.9s ease-out; background: radial-gradient(circle at 50% 40%, rgba(255, 240, 230, 0.85), rgba(140, 20, 10, 0.55) 60%, rgba(40, 0, 0, 0.7)); }
 #fs-impact.light { animation: fsimpact 0.5s ease-out; background: rgba(235, 240, 255, 0.9); }
 #fs-impact.fire { animation: fsimpact 1.4s ease-out; background: radial-gradient(ellipse at 50% 110%, rgba(255, 150, 40, 0.75), rgba(200, 40, 10, 0.35) 55%, transparent 80%); }
-/* in the flight deck the windshield HUD shows the warnings and the cue (ui/hud.js): no second copy over the view,
-   and the folded panel shrinks to its two buttons so it does not cover the displays */
-body.flightsim.fs-deck #fs-alert { display: none !important; }
-body.fs-deck.fs-fold #fs-panel .fs-side { display: none; }
 /* the situation card (top right): what is happening and why the cue asks for what it asks */
 #fs-why { position: fixed; right: 12px; top: 12px; width: 326px; padding: 10px 12px 9px; z-index: 6; display: none; pointer-events: none; }
 body.flightsim #fs-why.on { display: block; }

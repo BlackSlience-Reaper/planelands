@@ -12,7 +12,7 @@ const ALIGN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0)
 // of the picture and the top row of displays stays in it, and the seat run forward and raised from the design
 // eye point (as a pilot adjusts it for the approach): the windows open up and the view over the nose reaches
 // further down toward the runway, the posts take less of the picture
-export const COCKPIT_VIEW = { fov: 74, pitch: -0.07, seat: [0.09, 0.04, 0], maxFov: 100 };
+export const COCKPIT_VIEW = { fov: 76, pitch: 0.0, seat: [0.24, 0.08, 0], maxFov: 100 };
 
 export class CameraRig {
   constructor(camera, dom, terrain, airport) {

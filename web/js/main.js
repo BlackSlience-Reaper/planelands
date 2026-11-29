@@ -1107,6 +1107,7 @@ async function main() {
     // in the flight deck the eye adapts to the darker cabin: about +0.6 EV
     const exposure = Math.pow(2, settings.exposureEV) * 0.62 * (1 + night * 6) * (1 + 0.5 * weather.rainCam) * (inCockpit ? 1.5 : 1);
     if (inCockpit) {
+      cockpit.setCombiner(!flightsim.active);
       cockpit.update({ st, dt, night, sunDir: sd, sunRad: light.sunRad, amb: light.amb, exposure, rain: weather.rainCam,
         wx: st ? { dt: dt * ts, vel: vel3, wind: wind3, fall: weather.fall } : null });
     }
@@ -1157,12 +1158,12 @@ async function main() {
     const navList = flightsim.navMarks(st);
     const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next,
       dist: Math.hypot(m.e - st.pos[0], m.n - st.pos[1]) })) : null;
-    // (game mode in the flight deck: the large windshield HUD and the large-format MDU pages, from flightsim.deck)
-    const game = flightsim.active, deck = game ? flightsim.deck || null : null;
     // the runway in use: the site's own, or the one the tower diverted the flight to (st.alt)
     const rwNow = st?.alt ? flightsim.activeRunway(st) : A.world.runway;
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), game, deck, rwNow,
-      lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null, hudOn, inCockpit,
+    // (game: the full-screen HUD also in the flight deck, in the game mode's units; lip: where the outside view ends)
+    const game = flightsim.active;
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), rwNow, game,
+      lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null, hudOn || (game && inCockpit), inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1184,7 +1185,6 @@ async function main() {
     meds.update({
       st, plan: lastPlan, planPts: gncViz.planPts, mpc: lastMpc, trail: hud.trail, prof: hud.profHist, runway: rwNow,
       link: link.connected ? 'online' : link.offline ? 'local' : 'offline', night: U.uNight.value, cockpit: inCockpit,
-      game, deck, marks: game ? navList : null, reach: game ? flightsim.reach(st) : null,
     });
     flightsim.update(st, inp, rig.mode === 'cockpit');
     tutorial.update(st, inp);

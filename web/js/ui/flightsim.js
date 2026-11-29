@@ -482,10 +482,6 @@ export class FlightSim {
     this.engAudio = new EngineAudio(this.audio);
     this.warn = [];
     this._warnIds = new Set();
-    // what the flight deck's own displays show in the game mode (ui/hud.js, ui/meds.js read it through main.js):
-    // { cue (plain text of the cue line), warn (evalWarnings), atc ([{ t, text }], newest last), route }; null
-    // while the game mode is not flown
-    this.deck = null;
     this._thrToast = 0;
     this._ep = null; this._scored = false; this._finalT = 0; this._lastFt = null;
     this._build();
@@ -747,8 +743,6 @@ export class FlightSim {
   _syncFold(cockpit) {
     // (unless the pilot chose: folded in the flight deck, and wherever the stick flies the path - the diamond in
     // the view is the guidance there; the 'real' level's angle-of-attack law needs the instrument)
-    // (fs-deck: the flight deck's windshield HUD and displays carry the warnings and the cue there - style.css)
-    if (!!cockpit !== this._deckCls) { this._deckCls = !!cockpit; document.body.classList.toggle('fs-deck', this._deckCls); }
     const fold = !this._lesson && !PHONE_MQ.matches && (this.fold[cockpit ? 'in' : 'out'] ?? (cockpit || this.difficulty !== 'real'));
     if (fold === this._fold) return;
     this._fold = fold;
@@ -1134,10 +1128,10 @@ export class FlightSim {
   exit() {
     if (!this.active) return;
     this.pause(false);
-    this.active = false; this.deck = null;
-    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold', 'fs-deck');
+    this.active = false;
+    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold');
     document.body.style.removeProperty('--why-h');
-    this._fold = null; this._deckCls = null;
+    this._fold = null;
     this.button.classList.remove('on');
     this.el.score.classList.remove('on'); this.toggleHelp(false); this.close();
     this._envRestore();
@@ -1202,7 +1196,7 @@ export class FlightSim {
     this._sys(st);
     this._jet(st, inp, manual);
     const cue = this._cue(st, manual);
-    if (cue !== this._cueHtml) { this._cueHtml = cue; this.el.cue.innerHTML = cue; this._cueText = this.el.cue.textContent; }
+    if (cue !== this._cueHtml) { this._cueHtml = cue; this.el.cue.innerHTML = cue; }
     // warnings
     const list = st.paused ? [] : evalWarnings(st);
     const fresh = list.filter((x) => !this._warnIds.has(x.id));
@@ -1211,7 +1205,6 @@ export class FlightSim {
     if (st.paused || st._replay) this.audio.silence(); else { this.audio.update(list, fresh); this._callouts(st, list); }
     const why = st.paused || st._replay ? [] : this._why(st, manual);
     this._showWhy(why);
-    this.deck = { cue: this._cueText || '', warn: list, why, atc: this._atc || [], route: this.routeName || '' };
     // landing report
     const L = st.landing;
     if (L && L.final && !this._scored) {
@@ -1320,18 +1313,45 @@ export class FlightSim {
       + `<b class="${p.fuel < 1200 ? 'bad' : ''}">${(p.fuel / 1000).toFixed(1)}</b><small>t${mins !== null && mins < 99 ? ` · ${Math.round(mins)} 分` : ''}</small>`;
     if (this._engHtml !== html1) { this._engHtml = html1; this.root.querySelector('#fs-eng').innerHTML = html1; }
     if (!document.body.classList.contains('fs-sys')) return;
-    const left = mins !== null && mins < 99 ? `还能飞 ${Math.round(mins)} 分` : '';
+    // (built once and updated in place: a block rebuilt whenever a number changes swallows the clicks on its
+    // buttons - the element under the pointer is replaced between the press and the release)
+    const box = this.root.querySelector('#fs-jetsys');
+    let J = this._jetEl;
+    if (!J || J.n !== e.n.length || !box.firstChild) {
+      box.innerHTML = `<h4>发动机燃油 <span class="dim"></span><em></em></h4>`
+        + `<div class="fs-engcells">${e.n.map((v, i) => `<button data-eng="${i}"><label>${i + 1} ${ENG[i] || ''}</label><b></b><small></small></button>`).join('')}</div>`
+        + [['f', '前油箱'], ['a', '后油箱']].map(([k, name]) => `<div class="fs-jetfuel" data-jt="${k}"><label>${name}</label><div class="fs-gauge"><i></i></div><b></b></div>`).join('')
+        + `<div class="fs-valves fs-fuelv"><span class="fs-seg" title="/：供油选择。两箱一起烧重心不动；只烧一箱重心会移动">${[['both', '两箱'], ['fwd', '前箱'], ['aft', '后箱']].map(([id, n]) => `<button data-feed="${id}">${n}</button>`).join('')}</span>`
+        + `<button data-xfer="-1" title=";：把后油箱的油抽到前油箱（重心前移）">◀ 调前 <kbd>;</kbd></button><button data-xfer="1" title="'：把前油箱的油抽到后油箱（重心后移）">调后 ▶ <kbd>'</kbd></button></div>`;
+      const qa = (sel) => [...box.querySelectorAll(sel)];
+      J = this._jetEl = { n: e.n.length, phase: box.querySelector('h4 span'), left: box.querySelector('h4 em'),
+        eng: qa('[data-eng]').map((el) => ({ el, b: el.querySelector('b'), small: el.querySelector('small') })),
+        tank: Object.fromEntries(qa('[data-jt]').map((el) => [el.dataset.jt, { el, bar: el.querySelector('i'), b: el.querySelector('b') }])),
+        feed: qa('[data-feed]'), xfer: qa('[data-xfer]') };
+    }
+    const put = (el, prop, v) => { const key = '_' + prop; if (el[key] !== v) { el[key] = v; el[prop] = v; } };
+    put(J.phase, 'textContent', p.glide ? '已转入滑翔' : st.atc?.hold != null ? '盘旋等待' : JET_PHASE[p.phase] || p.phase);
+    put(J.left, 'textContent', mins !== null && mins < 99 ? `还能飞 ${Math.round(mins)} 分` : '');
+    put(J.left, 'title', `现在每小时烧 ${Math.round(flow)} kg`);
+    J.eng.forEach((c, i) => {
+      const fire = !!e.fire?.[i], failed = !!e.failed[i], run = !!e.run[i];
+      put(c.el, 'className', fire ? 'fire' : failed ? 'bad' : run ? 'on' : 'out');
+      put(c.el, 'title', `Shift+${i + 1}：${failed ? '已损坏' : run ? '关车（没起火时要按两次）' : '重新点火（170 kt 以上）'}`);
+      put(c.b, 'textContent', fire ? '起火' : failed ? '失效' : run ? `${Math.round(e.n[i])}%` : '熄火');
+      put(c.small, 'textContent', `${e.thrust[i].toFixed(0)} kN`);
+    });
     const j = st.sys?.jet || {}, jt = j.tanks || { f: p.fuel / 2, a: p.fuel / 2 }, capT = j.cap_t || p.cap / 2;
-    const tank = (k, name) => {
-      const feeding = (j.feed === 'both' || j.feed === (k === 'f' ? 'fwd' : 'aft')) && j.feed_fault !== k;
-      return `<div class="fs-jetfuel${feeding ? '' : ' off'}" title="${j.feed_fault === k ? '这一箱的供油阀卡死了：油只能靠转输泵调到另一箱' : feeding ? '正在向发动机供油' : '没有供油（供油选择在另一箱）'}"><label>${name}</label><div class="fs-gauge"><i class="${jt[k] < 300 ? 'bad' : jt[k] < 1200 ? 'mid' : ''}" style="width:${Math.min(100, jt[k] / capT * 100).toFixed(0)}%"></i></div><b>${(jt[k] / 1000).toFixed(2)} t${j.feed_fault === k ? ' ✕' : feeding ? ' ▸' : ''}</b></div>`;
-    };
-    const html2 = `<h4>发动机燃油 <span class="dim">${p.glide ? '已转入滑翔' : st.atc?.hold != null ? '盘旋等待' : JET_PHASE[p.phase] || p.phase}</span><em title="现在每小时烧 ${Math.round(flow)} kg">${left}</em></h4>`
-      + `<div class="fs-engcells">${e.n.map((v, i) => `<button data-eng="${i}" class="${e.fire?.[i] ? 'fire' : e.failed[i] ? 'bad' : e.run[i] ? 'on' : 'out'}" title="Shift+${i + 1}：${e.failed[i] ? '已损坏' : e.run[i] ? '关车' : '重新点火（170 kt 以上）'}"><label>${i + 1} ${ENG[i]}</label><b>${e.fire?.[i] ? '起火' : e.failed[i] ? '失效' : e.run[i] ? `${Math.round(v)}%` : '熄火'}</b><small>${e.thrust[i].toFixed(0)} kN</small></button>`).join('')}</div>`
-      + tank('f', '前油箱') + tank('a', '后油箱')
-      + `<div class="fs-valves fs-fuelv"><span class="fs-seg" title="/：供油选择。两箱一起烧重心不动；只烧一箱重心会移动">${[['both', '两箱'], ['fwd', '前箱'], ['aft', '后箱']].map(([id, n]) => `<button data-feed="${id}" class="${j.feed === id ? 'on' : ''}">${n}</button>`).join('')}</span>`
-      + `<button data-xfer="-1" class="${j.xfer === -1 ? 'on' : ''}" title=";：把后油箱的油抽到前油箱（重心前移）">◀ 调前 <kbd>;</kbd></button><button data-xfer="1" class="${j.xfer === 1 ? 'on' : ''}" title="'：把前油箱的油抽到后油箱（重心后移）">调后 ▶ <kbd>'</kbd></button></div>`;
-    if (this._jetSysHtml !== html2) { this._jetSysHtml = html2; this.root.querySelector('#fs-jetsys').innerHTML = html2; }
+    for (const k of ['f', 'a']) {
+      const c = J.tank[k], feeding = (j.feed === 'both' || j.feed === (k === 'f' ? 'fwd' : 'aft')) && j.feed_fault !== k;
+      put(c.el, 'className', `fs-jetfuel${feeding ? '' : ' off'}`);
+      put(c.el, 'title', j.feed_fault === k ? '这一箱的供油阀卡死了：油只能靠转输泵调到另一箱' : feeding ? '正在向发动机供油' : '没有供油（供油选择在另一箱）');
+      put(c.bar, 'className', jt[k] < 300 ? 'bad' : jt[k] < 1200 ? 'mid' : '');
+      const w = `${Math.min(100, jt[k] / capT * 100).toFixed(0)}%`;
+      if (c.bar._w !== w) { c.bar._w = w; c.bar.style.width = w; }
+      put(c.b, 'textContent', `${(jt[k] / 1000).toFixed(2)} t${j.feed_fault === k ? ' ✕' : feeding ? ' ▸' : ''}`);
+    }
+    for (const el of J.feed) put(el, 'className', j.feed === el.dataset.feed ? 'on' : '');
+    for (const el of J.xfer) put(el, 'className', j.xfer === +el.dataset.xfer ? 'on' : '');
   }
   /** the cue line while the engines fly the vehicle: take-off, climb, cruise, the cut */
   _jetCue(st, manual) {
@@ -1440,7 +1460,7 @@ export class FlightSim {
 
   // ------------------------------------------------------------------ incidents: impact flash, thump, windshield crack
   _clearIncidents() {
-    this._incLast = -1; this._crackSeed = null; this._wxN = 0; this._atc = []; this._atcKey = ''; this._whyT = 0; this._engArm = null;
+    this._incLast = -1; this._crackSeed = null; this._wxN = 0; this._whyT = 0; this._engArm = null;
     this.el.crack.classList.remove('on');
     this.el.impact.className = '';
   }
@@ -1465,12 +1485,10 @@ export class FlightSim {
       else { this._drawCrack(seed); this.el.crack.classList.add('on'); }
     }
   }
-  /** the tower (st.atc): its messages for the displays, and the weather it announced - the clouds, the rain and
+  /** the weather the tower announced (st.atc.wx): the clouds, the rain and
    *  the wind sliders follow in two steps while the simulator's wind builds up (sim/incidents.py WX_RAMP) */
   _tower(st) {
     const a = st.atc; if (!a || st.episode === this._wxEp) return;
-    const key = (a.log || []).map((e) => e.t).join(',');
-    if (key !== this._atcKey) { this._atcKey = key; this._atc = (a.log || []).map((e) => ({ t: e.t, code: e.code, text: this.hooks.zh(e.text).replace(/^塔台：/, '') })); }
     const wx = a.wx;
     if (!wx || wx.n === this._wxN || st._replay) return;
     this._wxN = wx.n;
