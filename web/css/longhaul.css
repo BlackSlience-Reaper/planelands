@@ -1,0 +1,37 @@
+/* long-haul routes (web/js/ui/longhaul.js): the 长线航程 mode of the flight-sim dialog, the crossing screen */
+
+/* dialog: the route list instead of the places / airports and the site's runway row */
+#fs-ldep { display: none; }
+#fs-start.long #fs-ldep { display: grid; grid-template-columns: 64px 1fr; }
+#fs-start.long #fs-dep, #fs-start.long #fs-jdep, #fs-start.long .fs-dest { display: none; }
+#fs-ldep > div { grid-template-columns: repeat(2, 1fr); }
+#fs-ldep label { line-height: 1.25; }
+
+/* the crossing: over everything, also the loading screen of the destination site */
+#lh-cross { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(3, 6, 10, 0.78); }
+#lh-cross .lh-box { width: min(980px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow: auto; padding: 16px 18px 16px;
+  background: var(--sheen), var(--mat-thick); border-radius: var(--r-sheet); }
+#lh-cross .lh-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+#lh-cross .lh-head h2 { margin: 0; font-size: 19px; font-weight: 650; }
+#lh-cross .lh-tag { font-size: 11px; font-weight: 600; color: var(--accent); letter-spacing: 0.06em; }
+#lh-cross .lh-x { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+#lh-cross .lh-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+#lh-cross .lh-map { width: 100%; aspect-ratio: 1; max-height: calc(100vh - 110px); border-radius: var(--r-md); background: #0e1e2f; display: block; }
+#lh-cross .lh-side { display: flex; flex-direction: column; gap: 12px; }
+#lh-cross .lh-read { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin: 0; }
+#lh-cross .lh-read dt { font-size: 11px; color: var(--label-2); }
+#lh-cross .lh-read dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#lh-cross .lh-fuel { display: grid; grid-template-columns: 34px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; }
+#lh-cross .lh-fuel b { text-align: right; font-variant-numeric: tabular-nums; }
+#lh-cross .lh-event { min-height: 20px; font-size: 12.5px; color: #59d2ff; }
+#lh-cross .lh-event.on { animation: lh-flash 1.6s ease-out; }
+@keyframes lh-flash { 0% { opacity: 0; transform: translateY(4px); } 15% { opacity: 1; transform: none; } }
+#lh-cross .lh-note { margin: 0; font-size: 12px; line-height: 1.5; }
+#lh-cross .lh-status { font-size: 12.5px; color: var(--label-2); }
+#lh-cross .lh-status.bad { color: #ff7a6b; }
+#lh-cross .lh-go { display: flex; gap: 8px; justify-content: flex-end; }
+#lh-cross .lh-abort { font-size: 12px; }
+@media (max-width: 760px) {
+  #lh-cross .lh-body { grid-template-columns: 1fr; }
+  #lh-cross .lh-map { max-height: 52vh; }
+}

@@ -255,7 +255,7 @@ class Simulator:
         self.wind.reset_turbulence()
         # a powered flight starts on the runway: the landing logic (touchdown, rollout, score) arms only
         # once it has been airborne (_status_logic)
-        self.status = "TAKEOFF" if self.pwg is not None else "FLIGHT"
+        self.status = "TAKEOFF" if self.pwg is not None and not self.pw.get("airborne") else "FLIGHT"
         self.chute_cmd = False
         self.chute_state = 0.0      # inflated area fraction
         self.chute_t = None
@@ -275,7 +275,8 @@ class Simulator:
         self._manual_share = 0.0
         # the stick starts centred and the manual levers where the vehicle is (gear as spawned)
         self.manual.update(pitch=0.0, roll=0.0, yaw=0.0, speedbrake=0.0, gear=bool(init.gear_down),
-                           brakes=0.0, chute=False, bodyflap=0.0, throttle=0.0)
+                           brakes=0.0, chute=False, bodyflap=0.0,
+                           throttle=float(self.pw.get("thr0", 0.0)) if self.pw else 0.0)
         self.hydro_on = False       # hydroplaning reported (re-armed when the tyres grip again)
         self.scrape_last = {}       # region -> sim time of its last structural contact
         self.damage_reported = {}   # region -> damage depth already reported
@@ -1238,9 +1239,12 @@ class Simulator:
         runway), or "dep": {name, lat, lon, heading_deg, length, width, elev, ends}; "end": take-off
         runway end (default: into the wind, else toward the destination); "fuel": kg of jet fuel;
         "cruise_alt": m MSL}.  only: destination runway end (None: into the wind).  No side effects
-        (the route preview of the start dialog uses it too)."""
+        (the route preview of the start dialog uses it too).  "longhaul": a leg of a long-haul route
+        (_lh_plan)."""
         from .gnc.powered import GATE_D
         from .systems import JET_CAP
+        if spec.get("longhaul"):
+            return self._lh_plan(spec, only)
         rw = self.geo.world["runway"]
         dep = spec.get("dep")
         aid = spec.get("airport", "local" if dep is None else None)
@@ -1261,18 +1265,7 @@ class Simulator:
             ends = [str(e) for e in dep.get("ends", ["A", "B"])]
             L, W, elev = float(dep["length"]), float(dep["width"]), float(dep["elev"])
             name, aid, local = dep.get("name_zh") or dep.get("name") or aid or "airport", dep.get("id", aid), False
-        # destination: the pinned runway end, else the one with the headwind (ties: the one whose gate is
-        # nearer the departure, so a calm day does not send the flight round the far side of the site)
-        dends = self._spawn_ends
-        wv = np.array([math.sin(math.radians(self.wind.dir_from)), math.cos(math.radians(self.wind.dir_from))]) * self.wind.speed
-        if only in dends:
-            dest = dends[only]
-        else:
-            def score(e):
-                head = float(wv @ e.d)                          # wind blowing from ahead (+)
-                gate = e.thr - GATE_D * e.d
-                return (round(head / 2.0) if abs(head) > 1.5 else 0, -math.hypot(*(gate - c)))
-            dest = max(dends.values(), key=score)
+        dest, wv = self._pw_dest(c, only)
         # take-off direction: the end asked for, else into the wind, else toward the destination's gate
         d1 = np.array([math.sin(math.radians(hd)), math.cos(math.radians(hd))])     # direction of ends[1]
         want = spec.get("end")
@@ -1283,7 +1276,8 @@ class Simulator:
             if abs(head) > 1.5:
                 d = d1 if head > 0 else -d1
             else:
-                gate = dest.thr - GATE_D * dest.d
+                # (a long-haul departure: toward its exit point)
+                gate = dest.thr - GATE_D * dest.d if spec.get("_toward") is None else np.asarray(spec["_toward"], float)
                 d = d1 if float((gate - c) @ d1) >= 0.0 else -d1
         end = ends[1] if float(d @ d1) > 0 else ends[0]
         start = c - d * (0.5 * L - 60.0)
@@ -1322,6 +1316,118 @@ class Simulator:
                             desc=f"powered: take-off from {aid} RWY{end} (heading {math.degrees(psi) % 360:.0f}), "
                                  f"destination RWY{dest.name}, cruise {cruise:.0f} m, jet fuel {fuel:.0f} kg")
 
+    def _pw_dest(self, c, only=None):
+        """Destination runway end of a powered flight from (E, N) c: the pinned one, else the one with the
+        headwind (ties: the one whose gate is nearer c, so a calm day does not send the flight round the
+        far side of the site).  Returns it and the wind vector."""
+        from .gnc.powered import GATE_D
+        dends = self._spawn_ends
+        wv = np.array([math.sin(math.radians(self.wind.dir_from)), math.cos(math.radians(self.wind.dir_from))]) * self.wind.speed
+        if only in dends:
+            return dends[only], wv
+
+        def score(e):
+            head = float(wv @ e.d)                          # wind blowing from ahead (+)
+            gate = e.thr - GATE_D * e.d
+            return (round(head / 2.0) if abs(head) > 1.5 else 0, -math.hypot(*(gate - c)))
+        return max(dends.values(), key=score), wv
+
+    # ------------------------------------------------------------------ long-haul routes (sim/longhaul.py)
+    LH_THR0 = 0.88              # throttle of the leg-2 start (what holds 260 KEAS level at 5.7-6.8 km, measured)
+
+    def _lh_plan(self, spec: dict, only=None):
+        """Setup and start state of a leg of a long-haul route.  spec["longhaul"]: the route id (leg 1) or
+        {"route": id, "leg": 1 | 2, "carry": what leg 1 handed over (leg 2: "cruise" from
+        longhaul.cruise(), "leg1" notes)}.  Leg 1 is a jet ferry from this site's own runway whose
+        destination is the exit point near the edge of the map (the guidance's "depart" mode: a pseudo
+        runway end whose gate is the exit point); leg 2 starts in the air at the entry point of this
+        site's map, at the cruise altitude and speed, engines running, and flies the jet ferry's approach."""
+        from . import longhaul as LH
+        from .gnc.powered import CRUISE_KEAS, GATE_D
+        lh = spec["longhaul"]
+        lh = {"route": lh} if isinstance(lh, str) else dict(lh)
+        rid = str(lh.get("route"))
+        r = LH.routes().get(rid)
+        if r is None:
+            raise ValueError(f"unknown long-haul route {rid!r}")
+        leg = 2 if int(lh.get("leg", 1)) == 2 else 1
+        want = r["from"] if leg == 1 else r["to"]
+        if self.field != want:
+            raise ValueError(f"leg {leg} of route {rid} is flown at {want}, this simulator is at {self.field}")
+        pl = LH.plan(rid)
+        rc = np.array(self.geo.world["runway"].get("center_en", [0.0, 0.0]), float)
+        info = {"route": rid, "leg": leg, "name": pl["name_zh"], "from": r["from"], "to": r["to"],
+                "from_zh": pl["from_zh"], "to_zh": pl["to_zh"], "dist": pl["dist"]}
+        if leg == 1:
+            ex = rc + np.array(pl["exit_en"], float)
+            sub = {"airport": "local", "end": spec.get("end"), "_toward": ex}
+            if "fuel" in spec:
+                sub["fuel"] = spec["fuel"]
+            setup, init = self._pw_plan(sub, only)
+            du = (ex - rc) / np.linalg.norm(ex - rc)
+            run = float(np.linalg.norm(ex - setup["start"]))
+            t1 = 60.0 + run / 150.0
+            setup.update(mode="depart", cruise=LH.CRUISE_ALT, exit=ex, exit_d=du,
+                         est={"fuel": 120.0 + 8.2 * t1, "eta": t1, "route": run, "climb_s": t1},
+                         lh=dict(info, exit=[float(ex[0]), float(ex[1])], course=pl["course"]))
+            init.desc = (f"long haul {rid} leg 1: take-off from RWY{setup['end']}, climb out on course "
+                         f"{pl['course']:.0f} to the exit point {LH.EXIT_R / 1000:.0f} km out")
+            return setup, init
+        # leg 2: the cruise that leg 1 handed over, else the nominal one
+        carry = lh.get("carry") or {}
+        cr = carry.get("cruise") or pl["cruise"]
+        entry = rc + np.array(cr["entry_en"], float)
+        dest, wv = self._pw_dest(entry, only)
+        gate = dest.thr - GATE_D * dest.d
+        top = self._pw_route_terrain([tuple(entry), tuple(gate), tuple(dest.thr)])
+        cruise = float(min(max(float(dest.elev) + 5000.0, top + 1200.0), 6800.0))
+        keas = CRUISE_KEAS if cruise < 5500.0 else 260.0
+        fuel = float(min(cr.get("fuel_out", LH.JET_CAP), LH.JET_CAP))
+        u = (rc - entry) / max(float(np.linalg.norm(rc - entry)), 1.0)        # inbound, toward the runway
+        hdg = math.degrees(math.atan2(u[0], u[1])) % 360.0
+        init, _ = custom_spawn(self.tables, self.terrain, self.geo.mass + fuel, self.geo.S, float(entry[0]),
+                               float(entry[1]), cruise, heading_deg=hdg, speed=keas, speed_unit="keas",
+                               gamma_deg=0.0, wind_fn=self.wind.steady, gear_down=False,
+                               rwy_center=(float(rc[0]), float(rc[1])))
+        init.desc = (f"long haul {rid} leg 2: {np.linalg.norm(entry - rc) / 1000:.0f} km out on course {hdg:.0f}, "
+                     f"{cruise:.0f} m, {keas:.0f} KEAS, jet fuel {fuel:.0f} kg, destination RWY{dest.name}")
+        route = float(np.linalg.norm(gate - entry)) + 14000.0
+        setup = dict(id=rid, name=pl["from_zh"], local=False, c=entry, d=u, half=0.0, width=0.0,
+                     elev=float(dest.elev), end="", start=entry, dest_end=dest.name, dest_thr=dest.thr.copy(),
+                     dest_d=dest.d.copy(), dest_elev=float(dest.elev), cruise=cruise, fuel=fuel, terrain_top=top,
+                     est={"fuel": 6.0 * route / 180.0, "eta": route / 180.0 + 300.0, "route": route, "climb_s": 0.0},
+                     mode="arrive", airborne=True, thr0=self.LH_THR0,
+                     lh=dict(info, cruise=cr, leg1=carry.get("leg1") or {}))
+        return setup, init
+
+    def _lh_check_exit(self, o):
+        """Leg 1 of a long-haul route: out at the exit radius (high enough, or at the edge of the map at
+        any height) - the leg is over: the cruise is computed from here and the simulation holds (the
+        client shows the crossing and loads the destination site)."""
+        from . import longhaul as LH
+        lh = self.pw.get("lh")
+        if not lh or lh["leg"] != 1 or self.lh_exit is not None or self.status != "FLIGHT":
+            return
+        rc = np.array(self.geo.world["runway"].get("center_en", [0.0, 0.0]), float)
+        rel = self.x[0:2] - rc
+        d = float(np.linalg.norm(rel))
+        if not ((d >= LH.EXIT_R and o["agl"] >= LH.EXIT_MIN_AGL) or d >= LH.EXIT_R_MAX):
+            return
+        ss = LH.sites()
+        ll = LH.en_to_ll(ss[self.field], float(rel[0]), float(rel[1]))
+        cr = LH.cruise(ss[self.field], ss[lh["to"]], ll, float(self.x[2]), self.sys.jet)
+        rec = self.pw_rec
+        lof = rec["lof"]
+        self.lh_exit = {
+            "t": self.t, "dist": d, "alt": float(self.x[2]), "keas": o["eas"] * KT, "fuel": self.sys.jet,
+            "cruise": {**cr, "refuels": [{"f": round(x["f"], 4), "took": round(x["took"])} for x in cr["refuels"]]},
+            "leg1": {"t": round(self.t), "dep_end": self.pw["end"], "roll": None if lof is None else round(lof["dist"]),
+                     "lof_keas": None if lof is None else round(lof["keas"]), "fuel_used": round(rec["fuel0"] - self.sys.jet),
+                     "manual": round(self._t_manual / max(self.t, 1e-6), 3)}}
+        self.paused = True
+        self.event("info", f"long haul: leg 1 complete {d / 1000:.0f} km out at {self.x[2]:.0f} m - cruise "
+                           f"{cr['dist'] / 1000:.0f} km, {cr['time'] / 3600:.1f} h, {cr['n_refuel']} refuellings")
+
     def _pw_summary(self, setup):
         """What the start dialog shows about a powered route."""
         from .gnc.powered import GATE_D
@@ -1353,18 +1459,29 @@ class Simulator:
             return
         self.eng.reset(True)
         self.sys.set_jet(setup["fuel"])
-        if not setup["local"]:
+        self.lh_exit = None                 # long haul: where leg 1 ended (_lh_check_exit)
+        if not setup["local"] and not setup.get("airborne"):
             # the departure runway is exactly level at its elevation (the heightmap is flattened there
             # too, but it is sampled at 100 m)
             self.terrain.add_strip(setup["c"], setup["d"], setup["half"] + 60.0, 0.5 * setup["width"] + 15.0,
                                    setup["elev"])
+        mode = setup.get("mode", "ferry")
+        if mode == "depart":
+            # long haul leg 1: a pseudo runway end whose gate is the exit point
+            from .gnc.powered import GATE_D
+            dest = dict(end="EXIT", thr=setup["exit"] + GATE_D * setup["exit_d"], d=setup["exit_d"], elev=0.0)
+        else:
+            dest = dict(end=setup["dest_end"], thr=setup["dest_thr"], d=setup["dest_d"], elev=setup["dest_elev"])
         self.pwg = PoweredGuidance(self, dict(c=setup["c"], d=setup["d"], half=setup["half"], elev=setup["elev"],
                                               start=setup["start"]),
-                                   dict(end=setup["dest_end"], thr=setup["dest_thr"], d=setup["dest_d"],
-                                        elev=setup["dest_elev"]),
-                                   setup["cruise"])
-        self.park = True                    # parking brake: released by itself at take-off power
-        self.thr_cmd = 0.0
+                                   dest, setup["cruise"], mode=mode, thr0=setup.get("thr0", 0.75))
+        air = bool(setup.get("airborne"))
+        self.park = not air                 # parking brake: released by itself at take-off power
+        self.thr_cmd = float(setup.get("thr0", 0.0)) if air else 0.0
+        if air:
+            # long haul leg 2: the engines at the cruise setting already
+            from .engines import IDLE
+            self.eng.n[:] = IDLE + (1.0 - IDLE) * self.thr_cmd
         self.pw_cut = None                  # the hand-over: where, why, energy band
         self.pw_ready = False               # cut annunciated
         self.pw_rto = False
@@ -1428,6 +1545,9 @@ class Simulator:
         airborne = self.status == "FLIGHT"
         if airborne and self.eng.running == 0:
             self._pw_handover("engines out" if self.sys.jet > 0.0 else "fuel exhausted")
+            return
+        if airborne and self.pw.get("mode") == "depart":
+            self._lh_check_exit(o)              # long haul leg 1: no cut point, the leg ends at the exit
             return
         if airborne and self.t - self._pw_t_check >= (self.PW_CHECK_DT if self.gctx.options.get("planner") != "external" else 4.0):
             self._pw_t_check = self.t
@@ -1506,6 +1626,9 @@ class Simulator:
         self.pw_glide = True
         self.pw_ready = True
         d = self.pwg.dist_thr(self.snapshot())
+        if self.pw.get("mode") == "depart":
+            # long haul leg 1 (engines lost on the climb-out): the glide goes back to this site's runway
+            d = float(np.linalg.norm(self.x[0:2] - self._spawn_ends[self.pw["dest_end"]].thr))
         self.pw_cut = {"t": self.t, "why": why, "band": band, "dist": d, "alt": float(self.x[2]),
                        "keas": o["eas"] * KT, "fuel": self.sys.jet, "pos": [float(self.x[0]), float(self.x[1])]}
         self.pw_rec["fuel_cut"] = self.sys.jet
@@ -1573,7 +1696,19 @@ class Simulator:
                         "d": [float(p["d"][0]), float(p["d"][1])], "half": p["half"], "half_w": 0.5 * p["width"],
                         "elev": p["elev"], "local": p["local"]},
                 "lof": rec["lof"], "used": rec["fuel0"] - self.sys.jet,
-                "keas_cruise": (float(np.mean([c[0] for c in cr[-300:]])) if cr else None)}
+                "keas_cruise": (float(np.mean([c[0] for c in cr[-300:]])) if cr else None),
+                "lh": self._lh_telemetry()}
+
+    def _lh_telemetry(self):
+        """Long haul: the route, the leg, and where leg 1 ended (with the cruise from there) once it has."""
+        lh = self.pw.get("lh")
+        if not lh:
+            return None
+        out = {k: lh[k] for k in ("route", "leg", "name", "from", "to", "from_zh", "to_zh", "dist")}
+        if lh["leg"] == 1:
+            out["exit"] = lh["exit"]
+            out["done"] = self.lh_exit
+        return out
 
     def _pw_notes(self):
         """Powered-flight notes of the landing report (they do not enter the score)."""
@@ -1582,7 +1717,19 @@ class Simulator:
         return {"dep": self.pw["name"], "dep_end": self.pw["end"], "local": self.pw["local"],
                 "roll": None if lof is None else round(lof["dist"]), "lof_keas": None if lof is None else round(lof["keas"]),
                 "fuel_used": round(rec["fuel0"] - (rec["fuel_cut"] if rec["fuel_cut"] is not None else self.sys.jet)),
-                "fuel_left": round(self.sys.jet), "cut": self.pw_cut, "rto": bool(self.pw_rto)}
+                "fuel_left": round(self.sys.jet), "cut": self.pw_cut, "rto": bool(self.pw_rto),
+                "lh": self._lh_notes()}
+
+    def _lh_notes(self):
+        """Long haul (leg 2's landing report): the whole route - leg 1, the cruise, this leg."""
+        lh = self.pw.get("lh")
+        if not lh or lh["leg"] != 2:
+            return None
+        cr = lh.get("cruise") or {}
+        return {"route": lh["route"], "name": lh["name"], "dist": round(lh["dist"]), "leg1": lh.get("leg1") or {},
+                "cruise_dist": round(cr.get("dist", 0.0)), "cruise_time": round(cr.get("time", 0.0)),
+                "refuels": int(cr.get("n_refuel", 0)), "took": round(cr.get("took", 0.0)),
+                "cruise_burn": round(cr.get("burn", 0.0))}
 
     def _landing_update(self):
         """Rebuild the landing report (touchdown, bounces, scrapes, stop, crash) for the clients."""
@@ -1845,6 +1992,15 @@ class Simulator:
                 # route preview of a powered flight (start dialog): take-off runway, destination, cruise
                 # altitude, distance, flight time, fuel, take-off roll estimate - without moving the vehicle
                 rwy = str(msg.get("rwy"))
+                if (msg.get("powered") or {}).get("longhaul") is not None:
+                    # long-haul routes: every route's plan (sim/longhaul.py; they do not depend on this site)
+                    from . import longhaul as LH
+                    try:
+                        self.events.append({"type": "pw_check", "id": msg.get("id"), "lh": True, "here": self.field,
+                                            "routes": LH.all_plans()})
+                    except Exception as ex:
+                        self.events.append({"type": "pw_check", "id": msg.get("id"), "lh": True, "error": repr(ex)})
+                    return
                 try:
                     setup, _ = self._pw_plan(msg.get("powered") or {}, rwy if rwy in self._spawn_ends else None)
                     self.events.append({"type": "pw_check", "id": msg.get("id"), **self._pw_summary(setup)})
