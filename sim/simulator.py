@@ -12,7 +12,7 @@ from .envelope import VMO_KEAS, EnvelopeMonitor
 from .dynamics import Context, RigidBody, R_to_euler_ned, R_to_quat, euler_ned_to_R, quat_to_R
 from .engines import Engines
 from .fcs import Actuators, FcsInput, FlightControl, wrap
-from .gear import LandingGear
+from .gear import ANTISKID, LandingGear
 from .incidents import Incidents
 from .geometry import CH_BF, CH_LI, CH_LO, CH_RI, CH_RO, CH_RUD, CH_SB, CTRL_NAMES, build_geometry
 from .guidance import REGISTRY, GuidanceCommand, GuidanceContext, SimState
@@ -23,7 +23,7 @@ from .gnc.model import PlanningModel
 from .reduced_model import ReducedModel, TrimTables
 from .scoring import report as landing_report
 from .spawn import InitialState, approach_state, custom_spawn, random_spawn
-from .systems import Systems
+from .systems import BRAKE_FUSE, MAX_LANDING, Systems
 from .terrain import Terrain
 from .trim import load_or_build_trim_tables
 from .wind import WindModel
@@ -134,6 +134,10 @@ class Simulator:
         self._spawn_pm = PlanningModel(self.tables, self.geo.mass, self.geo.S,
                                        ground_elev=self.geo.world["runway"]["elevation"])
         self._spawn_ends = runway_ends(self.geo.world)
+        # the landing runway of the flight: the site's own, or after a diversion (divert) another strip of
+        # its map - then ``alt`` describes it for the clients
+        self.rw = self.geo.world["runway"]
+        self.alt = None
         self.rwy_only = None                        # destination runway end chosen by the pilot (None: guidance picks)
         self.difficulty = "real"                    # manual-flight assistance and judging (ASSIST), set with a reset
         self.assist = True                          # False: the level's judging without its piloting help
@@ -217,6 +221,7 @@ class Simulator:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
         self.episode = getattr(self, "episode", -1) + 1
+        self._home_runway()
         if init is None:
             init = random_spawn(self.rng, self.tables, self.terrain, self.geo.mass, self.geo.S,
                                 wind_fn=self.wind.steady,
@@ -555,7 +560,7 @@ class Simulator:
             phi=o["phi"] * R2D, theta=o["theta"] * R2D, mach=o["mach"], tas=o["V"], eas=o["eas"],
             qbar=o["qbar"], rho=o["rho"], alt=x[2], agl=o["agl"], agl_gear=o["agl_gear"], vs=x[5],
             status=self.status, wow=list(self.gear.wow), gear_pos=self.gear.pos, ground_speed=o["gs"],
-            rwy_along=o["along"], rwy_cross=o["cross"], rwy_heading=self.geo.world["runway"]["heading_deg"],
+            rwy_along=o["along"], rwy_cross=o["cross"], rwy_heading=self.rw["heading_deg"],
             mass=self.geo.mass, ld=ld, wind=o["wind"].copy())
 
     # ------------------------------------------------------------------ inputs
@@ -864,7 +869,7 @@ class Simulator:
             self.chute_state = 0.0
             return
         can = self.touchdown is not None and self.status == "ROLLOUT"
-        if self.chute_cmd and can and self.chute_t is None and o["gs"] > 30.0:
+        if self.chute_cmd and can and self.chute_t is None and o["gs"] > 30.0 and self.inc.chute_cmd():
             self.chute_t = self.t
             self.event("info", f"drag chute deploy at {o['gs']*KT:.0f} KGS")
         if self.chute_t is not None:
@@ -917,9 +922,9 @@ class Simulator:
         self.ctx.chute = self.chute_state
         # brakes and nose-wheel steering are hydraulic: half the brakes on one system, none without
         hyd = self.sys.systems
-        self.ctx.brakes = self.brakes * min(1.0, hyd / 2.0)
+        self.ctx.brakes = self.brakes * min(1.0, hyd / 2.0) * self.sys.brake_factor      # (hot brakes fade)
         # a failed main tyre (sim/incidents.py) pulls toward its side
-        self.ctx.steer = (self.steer if hyd > 0 else 0.0) + self.inc.steer_bias
+        self.ctx.steer = (self.steer if hyd > 0 and not self.inc.nws_lost else 0.0) + self.inc.steer_bias
         R = self.obs["R"]
         o = self.obs
         self.gear.upper_on = crashed or abs(o["phi"]) > math.radians(40.0) or abs(o["theta"]) > math.radians(40.0)
@@ -943,10 +948,15 @@ class Simulator:
             self.x, Fb, Mb = self.body.rk4(self.x, dt, self.ctx)
             self.ctx.gear_active = True
         self.last_Fb = Fb
+        if near and self.ctx.brakes > 0.0 and self.obs["gs"] > 0.5:
+            # heat into the wheel brakes: their friction force times the speed (sim/systems.py BRAKE_REF)
+            g = self.gear
+            fb = sum(g.load[k] * min(self.ctx.brakes * g.wheels[k].mu_brake, ANTISKID * g.mu[k]) for k in (1, 2) if g.wow[k])
+            self.sys.brake_energy(fb * self.obs["gs"] * dt)
         # consumables: the hydraulic demand is how hard the surfaces were moved in this step
         moved = np.abs(self.act.pos - self._act_prev) / (self._act_rate0 * dt)
         self._act_prev = self.act.pos.copy()
-        self.sys.step(dt, 3.0 * float(moved.mean()))
+        self.sys.step(dt, 3.0 * float(moved.mean()), agl=float(self.obs["agl"]), gear_down=bool(self.gear.cmd_down))
         self._apply_systems()
         for level, text in self.sys.drain_events():
             self.event(level, text)
@@ -1000,7 +1010,9 @@ class Simulator:
                                       rwy=end, past_thr=d_thr, cross_rwy=cross, on_runway=bool(on_rwy),
                                       pitch=o["theta"] * R2D, tas=o["V"], eas=o["eas"], bank=o["phi"] * R2D,
                                       mode=self.mode, cg=self.sys.cg_state(), hyd=self.sys.systems,
-                                      mass=self.sys.mass)
+                                      mass=self.sys.mass, heavy=bool(self.sys.mass - self.sys.jet > MAX_LANDING),
+                                      # the tower had this runway closed (a hold in force)
+                                      closed=self.inc.hold_until is not None)
                 self._manual_share = self._t_manual / max(self.t, 1e-6)
                 txt = (f"main gear touchdown: sink {-vz:.2f} m/s ({-vz/0.3048:.1f} ft/s), "
                        f"{o['gs']*KT:.0f} KGS, pitch {o['theta']*R2D:.1f} deg, "
@@ -1034,8 +1046,11 @@ class Simulator:
             if o["gs"] < 0.3 and all(wow):
                 self.status = "STOPPED"
                 end, d, cross = self._landing_frame(o, self.touchdown.get("rwy") if self.touchdown else None)
-                self.stop_info = dict(rwy=end, past_thr=d, cross_rwy=cross, t=self.t,
+                self.stop_info = dict(rwy=end, past_thr=d, cross_rwy=cross, t=self.t, brake=float(self.sys.brake_heat),
                                       on_runway=bool(self.terrain.on_runway(self.x[0], self.x[1])))
+                if self.sys.brake_heat >= BRAKE_FUSE:
+                    self.inc.damage(5.0, "brake overheat", {"gear_l": 1.0, "gear_r": 1.0})
+                    self.event("error", f"wheel fuse plugs melted: main tyres deflated (brake heat {self.sys.brake_heat * 100:.0f}%)")
                 self._landing_update()
                 self.event("info", f"wheels stop: {d:.0f} m from RWY{end} threshold, {cross:+.1f} m off centreline")
 
@@ -1110,7 +1125,7 @@ class Simulator:
     def _landing_frame(self, o, end=None):
         """Runway end in use (by ground track unless given), distance past its threshold and
         cross-track offset (positive right of the landing direction)."""
-        hfwd = self.geo.world["runway"]["heading_deg"]
+        hfwd = self.rw["heading_deg"]
         if end is None:
             d = abs((o["track"] - hfwd + 180.0) % 360.0 - 180.0)
             end = self.end_fwd if d <= 90.0 else self.end_rev
@@ -1517,7 +1532,7 @@ class Simulator:
         if self.status == "CRASHED":
             self.eng.cut()
         thr = getattr(self, "thr_cmd", 0.0)
-        burnt = self.eng.step(dt, thr, o["rho"], o["mach"], self.sys.jet)
+        burnt = self.eng.step(dt, thr, o["rho"], o["mach"], self.sys.jet_usable)      # (what the feed reaches)
         self.sys.burn_jet(burnt)
         self.ctx.thrust = (self.eng.F.copy(), self.eng.M.copy()) if self.eng.n.any() else None
         for level, text in self.eng.drain_events():
@@ -1562,7 +1577,7 @@ class Simulator:
         pm = getattr(self, "_pw_pm", None)
         if pm is None:
             pm = self._pw_pm = PlanningModel(self.tables, self.geo.mass, self.geo.S,
-                                             ground_elev=self.geo.world["runway"]["elevation"])
+                                             ground_elev=self.rw["elevation"])
         agl = pos[2] - self.terrain.height(pos[0], pos[1])
         v_air = vel - self.wind.steady(agl)
         V = float(np.linalg.norm(v_air))
@@ -1582,7 +1597,8 @@ class Simulator:
         synchronously in a headless (sync planner) run, in a worker thread when the simulator runs in
         real time, so the physics loop is not stalled."""
         g = self.pwg
-        if self.pw_ready or g.phase not in ("ENROUTE", "ORBIT", "INBOUND") or self._pw_job is not None:
+        # (held by the tower: no cut - the flight circles at the gate under power)
+        if self.pw_ready or g.hold or g.phase not in ("ENROUTE", "ORBIT", "INBOUND") or self._pw_job is not None:
             return
         d = g.dist_thr(self.snapshot())
         if d > self.PW_CHECK_R:
@@ -1597,7 +1613,7 @@ class Simulator:
             self._pw_cut_decide(self._pw_assess(pos, vel))
 
     def _pw_cut_decide(self, a):
-        if self.pw_ready or not self._pw_flying() or self.status != "FLIGHT":
+        if self.pw_ready or not self._pw_flying() or self.status != "FLIGHT" or self.pwg.hold:
             return
         g = self.pwg
         lo, hi = self.PW_BAND
@@ -1649,6 +1665,15 @@ class Simulator:
         cut (all engines off; in the take-off roll that is the rejected take-off)."""
         if msg.get("throttle") is not None:
             self.manual["throttle"] = float(np.clip(float(msg["throttle"]), 0.0, 1.0))
+        # one engine: shut down (a fire) / relit in the air (a flame-out)
+        if msg.get("stop") is not None:
+            i = int(msg["stop"])
+            if self.eng.shutdown(i):
+                self.event("warn", f"engine {i + 1} shut down by the pilot")
+        if msg.get("start") is not None:
+            i = int(msg["start"])
+            why = self.eng.relight(i, self.obs["eas"] * KT, self.sys.jet_usable)
+            self.event("info" if why is None else "warn", f"engine {i + 1} relit" if why is None else f"engine {i + 1} relight failed: {why}")
         if msg.get("cut"):
             if self.eng.cut():
                 self.event("warn", "engines cut by the pilot")
@@ -1740,6 +1765,11 @@ class Simulator:
                                       hull=self.inc.hull, incidents=self.inc.ids(), difficulty=self.difficulty)
         if self.pwg is not None:
             self.landing["powered"] = self._pw_notes()
+        if self.alt is not None:
+            self.landing["alt"] = {"id": self.alt["id"], "name": self.alt["name"]}
+        # the airframe part by part, and what burnt
+        self.landing["parts"] = {k: round(v, 1) for k, v in self.inc.parts.items()}
+        self.landing["fires"] = list(self.inc.fire_seen)
 
     def advance(self, sim_dt, max_wall=0.25):
         """Advance by sim_dt seconds (fixed DT steps, remainder carried)."""
@@ -1848,7 +1878,10 @@ class Simulator:
                    "stick": fd_stick,
                    "chute": bool(g.chute), "brakes": float(g.brakes), "steer": g.steer_deg},
             "landing": self.landing,
-            "sys": self.sys.telemetry(),
+            "sys": self._sys_telemetry(s),
+            # the tower: a hold in force, a closed runway, the weather it announced, its last messages; and
+            # the runway the flight was diverted to (None: the site's own)
+            "atc": self.inc.tower(), "alt": self.alt,
             # airframe health and this flight's incidents (sim/incidents.py)
             "inc": self.inc.telemetry(),
             # per-channel autopilot switches (consulted in MANUAL only) and the hand-set body flap [deg]
@@ -1874,6 +1907,162 @@ class Simulator:
             if self._pw_flying():
                 msg["gnc"] = None          # the unpowered guidance has not started yet: no plan to show
         return msg
+
+    def _sys_telemetry(self, surf):
+        """Consumables, with the pitch trim the load asks for: mean elevon and body flap against their travel
+        (a heavy nose trims the elevons up and the flap up, a heavy tail the other way, to the stops)."""
+        out = self.sys.telemetry()
+        lim = self.geo.limits
+        out["trim"] = {"elevon": float(np.mean(surf[[CH_LI, CH_LO, CH_RI, CH_RO]])), "bodyflap": float(surf[CH_BF]),
+                       "el_lim": [lim["elevon"][0] * R2D, lim["elevon"][1] * R2D],
+                       "bf_lim": [lim["bodyflap"][0] * R2D, lim["bodyflap"][1] * R2D]}
+        return out
+
+    # ------------------------------------------------------------------ the tower: another runway, another airport
+    def _home_runway(self):
+        """Back to the site's own runway (every new flight starts there)."""
+        if self.rw is not self.geo.world["runway"]:
+            self._set_runway(None)
+        self.alt = None
+
+    def _set_runway(self, rw=None):
+        """The landing runway: the site's own (None) or another strip of its map (a dict like
+        world["runway"]).  Terrain frame, planning models, runway ends and the guidance follow; the caller
+        resets the guidance."""
+        home = self.geo.world["runway"]
+        rw = home if rw is None else rw
+        self.rw = rw
+        self.terrain.set_runway(None if rw is home else rw)
+        world = self.geo.world if rw is home else {**self.geo.world, "runway": rw}
+        self.gctx.world = world
+        self.end_fwd, self.end_rev = str(rw["ends"][1]), str(rw["ends"][0])
+        self._spawn_pm = PlanningModel(self.tables, self.geo.mass, self.geo.S, ground_elev=rw["elevation"])
+        self._pw_pm = None
+        self._spawn_ends = runway_ends(world)
+        if hasattr(self.guidance, "retarget"):
+            self.guidance.retarget(world, home=rw is home)
+
+    def _alt_rw(self, ap):
+        """A runway dict (like world["runway"]) for an airport of shared/sites.json."""
+        c = self._pw_project(float(ap["lat"]), float(ap["lon"]))
+        hd = self._pw_grid_heading(float(ap["lat"]), float(ap["lon"]), float(ap["heading_deg"]))
+        return {"name": str(ap["id"]).upper(), "center_en": [float(c[0]), float(c[1])], "elevation": float(ap["elev"]),
+                "heading_deg": float(hd), "length": float(ap["length"]), "width": float(ap["width"]), "overrun": 150.0,
+                "shoulder": 7.5, "ends": [str(e) for e in ap.get("ends", ["A", "B"])]}
+
+    def landing_end(self):
+        """The runway end the flight is going to (None: not decided yet)."""
+        if self.pwg is not None and not self.pw_glide:
+            return self._spawn_ends.get(self.pw.get("dest_end"))
+        r = getattr(self.guidance, "rwy", None)
+        if r is not None:
+            return self._spawn_ends.get(r.name)
+        return self._spawn_ends.get(self.rwy_only)
+
+    def _assess_ends(self, ends, pm):
+        """The approach the present state allows to one of ``ends`` (the guidance's own estimate), or None."""
+        pos, vel = self.x[0:3], self.x[3:6]
+        agl = pos[2] - self.terrain.height(pos[0], pos[1])
+        v_air = vel - self.wind.steady(agl)
+        V = float(np.linalg.norm(v_air))
+        x3 = np.array([pos[0], pos[1], pos[2], V, math.asin(max(-1.0, min(1.0, v_air[2] / max(V, 1e-3)))),
+                       math.atan2(v_air[0], v_air[1])])
+        pm.set_wind(self.wind.speed, self.wind.dir_from)
+        try:
+            cand, ok, _ = select_plan(pm, x3, ends, ApproachConfig())
+        except Exception:
+            return None
+        return cand if ok else None
+
+    def tower_runway(self):
+        """The tower changes the landing direction to the other end of the runway in use - if the flight can
+        still make it: under power always (it goes back out to the new gate) unless already close in, in a
+        glide when the nominal approach to that end fits the energy band from here.  Returns the new end's
+        name, or None when nothing was changed."""
+        if self.status != "FLIGHT" or any(self.gear.wow):
+            return None
+        cur = self.landing_end()
+        if cur is None:
+            return None
+        other = next((e for n, e in self._spawn_ends.items() if n != cur.name), None)
+        if other is None:
+            return None
+        if self.pwg is not None and not self.pw_glide:
+            if self.pw.get("mode") == "depart" or (self.pwg.phase == "INBOUND" and self.pwg.dist_thr(self.snapshot()) < 22000.0):
+                return None
+            self.rwy_only = other.name
+            self.pw.update(dest_end=other.name, dest_thr=other.thr.copy(), dest_d=other.d.copy(), dest_elev=float(other.elev))
+            self.pwg.retarget(dict(end=other.name, thr=other.thr, d=other.d, elev=other.elev))
+            return other.name
+        if self.obs["agl"] < 3500.0:
+            return None
+        c = self._assess_ends({other.name: other}, self._spawn_pm)
+        if c is None or c.level != 0 or c.relaxed or not 0.15 <= c.band_pos <= 0.9:
+            return None
+        self.rwy_only = other.name
+        self.guidance.only = other.name
+        self.guidance.reset(self.snapshot())
+        self._gd_acc = 1e9
+        return other.name
+
+    def divert(self, aid=None):
+        """The tower sends the flight to another airport of this map (shared/sites.json "airports"; aid: that
+        one, else the best).  Under power: the nearest the fuel reaches - the powered guidance goes to its
+        gate, and the glide from the cut lands there.  In a glide: the one whose nominal approach fits the
+        energy band best from here.  The landing, its judging and the score then refer to that runway.
+        Returns {id, name, end, dist} or None when no airport can be reached (nothing is changed)."""
+        from .gnc.powered import GATE_D
+        if self.status != "FLIGHT" or any(self.gear.wow) or self.alt is not None:
+            return None
+        powered = self.pwg is not None and not self.pw_glide
+        if powered and self.pw.get("mode") == "depart":
+            return None
+        if not powered and self.obs["agl"] < 3500.0:
+            return None
+        pos = self.x[0:2].copy()
+        best = None
+        for ap in self._pw_airports().values():
+            if aid is not None and ap.get("id") != aid:
+                continue
+            rw = self._alt_rw(ap)
+            dist = float(np.linalg.norm(np.array(rw["center_en"]) - pos))
+            if powered:
+                # to its gate and in at the cruise flow, and a reserve
+                if self.sys.jet < 6.0 * (dist + 40000.0) / 180.0 + 1500.0:
+                    continue
+                score = dist
+            else:
+                pm = PlanningModel(self.tables, self.geo.mass, self.geo.S, ground_elev=rw["elevation"])
+                c = self._assess_ends(runway_ends({**self.geo.world, "runway": rw}), pm)
+                if c is None or c.level != 0 or c.relaxed or not 0.2 <= c.band_pos <= 0.85:
+                    continue
+                score = abs(c.band_pos - 0.5)
+            if best is None or score < best[0]:
+                best = (score, ap, rw, dist)
+        if best is None:
+            return None
+        _, ap, rw, dist = best
+        self._set_runway(rw)
+        self.alt = {"id": ap["id"], "name": ap.get("name_zh") or ap.get("name") or ap["id"], "center": list(rw["center_en"]),
+                    "heading": rw["heading_deg"], "length": rw["length"], "width": rw["width"], "elev": rw["elevation"],
+                    "ends": list(rw["ends"])}
+        if powered:
+            dest, _ = self._pw_dest(pos, None)
+            gate = dest.thr - GATE_D * dest.d
+            top = self._pw_route_terrain([tuple(pos), tuple(gate), tuple(dest.thr)])
+            cruise = float(min(max(float(dest.elev) + 5000.0, top + 1200.0), 6800.0))
+            self.rwy_only = dest.name
+            self.pw.update(dest_end=dest.name, dest_thr=dest.thr.copy(), dest_d=dest.d.copy(), dest_elev=float(dest.elev))
+            self.pwg.retarget(dict(end=dest.name, thr=dest.thr, d=dest.d, elev=dest.elev), cruise)
+            end = dest.name
+        else:
+            self.rwy_only = None
+            self.guidance.reset(self.snapshot())
+            self._gd_acc = 1e9
+            end = "/".join(rw["ends"])
+        self.event("warn", f"diverting to {ap['id']} ({dist / 1000.0:.0f} km): runway {end}, {rw['length']:.0f} x {rw['width']:.0f} m, "
+                           f"elevation {rw['elevation']:.0f} m")
+        return {"id": ap["id"], "name": self.alt["name"], "end": end, "dist": dist}
 
     def _reach(self, o):
         """Glide range for the map: "r" is the still-air ground distance [m] straight ahead to the runway's
@@ -1944,6 +2133,7 @@ class Simulator:
             a = msg.get("action")
             if a == "reset":
                 seed = msg.get("seed")
+                self._home_runway()                          # (the start states below are laid out for it)
                 self._pending_sys = msg.get("systems")     # consumables start state (default: nominal)
                 self._pending_inc = msg.get("incidents")   # airframe health / incidents (default: none)
                 self._pending_axis = msg.get("axis")       # per-channel autopilot (default: AXIS_DEFAULT)
@@ -2028,7 +2218,7 @@ class Simulator:
                     self.event("info", f"guidance -> {name}")
         elif t == "env":
             self.wind.set(speed=msg.get("wind_speed"), dir_from=msg.get("wind_dir"),
-                          intensity=msg.get("turbulence"), auto=msg.get("auto"))
+                          intensity=msg.get("turbulence"), auto=msg.get("auto"), ramp=msg.get("ramp"))
             if not msg.get("quiet"):
                 self.event("info", f"wind {self.wind.base_speed:.1f} m/s from {self.wind.base_dir:.0f} deg, "
                                    f"turbulence {self.wind.base_int:.2f}" + (" (auto)" if self.wind.auto else ""))

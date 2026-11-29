@@ -27,6 +27,7 @@ import { patchStandard } from './materials.js';
 import { paintPanel, legendAtlas, DynCanvas, structureCanvas } from './cockpit_art.js';
 import { buildPanelSpecs, LEGENDS, MDU_W, MDU_H } from './cockpit_panels.js';
 import { WindshieldRain } from './windshield_rain.js';
+import { COCKPIT_VIEW } from '../ui/cameras.js';
 
 const CL = 0.55;                                    // cabin centreline (cockpit frame z)
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -46,7 +47,8 @@ const SILL_L = [V(0.05, -0.10, -0.86), V(0.62, -0.17, -0.70), V(0.93, -0.188, -0
 const HEAD_L = [V(-0.12, 0.18, -0.70), V(0.22, 0.28, -0.55), V(0.46, 0.32, -0.18), V(0.50, 0.32, CL)];
 const SILL = [...SILL_L, mz(SILL_L[2]), mz(SILL_L[1]), mz(SILL_L[0])];
 const HEAD = [...HEAD_L, mz(HEAD_L[2]), mz(HEAD_L[1]), mz(HEAD_L[0])];
-const POST_W = [0.055, 0.045, 0.040, 0.034, 0.040, 0.045, 0.055];    // half widths of the posts
+// half widths of the posts (a little slimmer than the structure drawings: they frame the view, not fill it)
+const POST_W = [0.046, 0.036, 0.031, 0.027, 0.031, 0.036, 0.046];
 const CABIN_C = V(0.05, -0.20, CL);                 // a point inside the cabin (orientation reference)
 const FLOOR = -1.27;                                // eye ~50 in above the flight deck floor
 
@@ -323,16 +325,19 @@ class OccGrid {
 }
 
 // ------------------------------------------------------------------ panel MDU assignment (entry / landing)
+// game: the large-format page the unit shows while the game mode is flown (ui/meds.js GAME_PAGES): flight data and
+// the map in front of the commander, "what next" in the middle of the centre panel, landing and systems on its top
+// row (gameTop: the units of the 512 page square the glareshield hides from the seat; the page is drawn under it)
 const MDU_SPECS = {
-  CDR1: { port: 'CDR 1', idp: 1, page: 'PFD', menu: 'FLT', res: 768, always: true },
-  CDR2: { port: 'CDR 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 768, rng: 2 },
-  CRT1: { port: 'CRT 1', idp: 1, page: 'VSIT', menu: 'DPS', res: 640 },
-  CRT3: { port: 'CRT 3', idp: 3, page: 'GSUM', menu: 'DPS', res: 640 },
-  CRT2: { port: 'CRT 2', idp: 2, page: 'HZS', menu: 'DPS', res: 640 },
-  MFD1: { port: 'MFD 1', idp: 1, page: 'SPI', menu: 'SUB', res: 512, rate: 0.4 },
-  MFD2: { port: 'MFD 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 4, sw: { orient: 1 }, rate: 0.5 },
-  PLT1: { port: 'PLT 1', idp: 2, page: 'PFD', menu: 'FLT', res: 512, rate: 0.4 },
-  PLT2: { port: 'PLT 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 3, rate: 0.5 },
+  CDR1: { port: 'CDR 1', idp: 1, page: 'PFD', menu: 'FLT', res: 768, always: true, game: 'GFLT' },
+  CDR2: { port: 'CDR 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 768, rng: 2, game: 'GNAV' },
+  CRT1: { port: 'CRT 1', idp: 1, page: 'VSIT', menu: 'DPS', res: 640, game: 'GLND', gameTop: 110 },
+  CRT3: { port: 'CRT 3', idp: 3, page: 'GSUM', menu: 'DPS', res: 640, game: 'GNOW' },
+  CRT2: { port: 'CRT 2', idp: 2, page: 'HZS', menu: 'DPS', res: 640, game: 'GSYS', gameTop: 110 },
+  MFD1: { port: 'MFD 1', idp: 1, page: 'SPI', menu: 'SUB', res: 512, rate: 0.4, game: 'GSYS' },
+  MFD2: { port: 'MFD 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 4, sw: { orient: 1 }, rate: 0.5, game: 'GNAV' },
+  PLT1: { port: 'PLT 1', idp: 2, page: 'PFD', menu: 'FLT', res: 512, rate: 0.4, game: 'GFLT' },
+  PLT2: { port: 'PLT 2', idp: 2, page: 'HSIT', menu: 'HSIT', res: 512, rng: 3, rate: 0.5, game: 'GNOW' },
 };
 const REFLECT_MDUS = ['CDR1', 'CDR2', 'CRT1', 'CRT3', 'CRT2', 'MFD1'];
 
@@ -489,7 +494,8 @@ export class Cockpit {
       // frames the view without cutting into it -- a reveal square to the raked glass would hide
       // everything below ~5 deg.
       const depth = 0.115, apC = ap.reduce((s, p) => s.add(p), V(0, 0, 0)).multiplyScalar(0.25);
-      const eyeFor = i < 3 ? V(0, 0, 0) : V(0, 0, 2 * CL);
+      // (from the eye at the seat position the flight-deck camera uses, ui/cameras.js COCKPIT_VIEW)
+      const seat = V(...COCKPIT_VIEW.seat), eyeFor = i < 3 ? seat : V(seat.x, seat.y, 2 * CL - seat.z);
       const along = (p, dn) => {                        // point dn deeper (along -nIn) on the flared wall
         const r = p.clone().sub(eyeFor).normalize(), c = Math.max(0.35, -r.dot(nIn));
         const dir = r.multiplyScalar(0.9 / c).addScaledVector(nIn, -0.1);
@@ -1303,6 +1309,15 @@ export class Cockpit {
       pts.push([(p.x * 0.5 + 0.5) * W, (1 - (p.y * 0.5 + 0.5)) * H]);
     }
     return pts;
+  }
+
+  /** screen point [x, y] of the glareshield lip straight ahead of the commander: the bottom of the outside view
+   *  (the game mode's windshield HUD, ui/hud.js drawDeckHud, lays itself out above it) */
+  lipPoint(W, H) {
+    if (!this.built) return null;
+    const p = V(LIP.x, LIP.y, 0).applyMatrix4(this.group.matrixWorld).project(this.cam);
+    if (p.z > 1 || p.z < -1) return null;
+    return [(p.x * 0.5 + 0.5) * W, (1 - (p.y * 0.5 + 0.5)) * H];
   }
 
   /** click on an MDU edge key: ray in world space */

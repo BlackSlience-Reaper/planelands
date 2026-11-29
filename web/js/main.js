@@ -379,9 +379,10 @@ async function main() {
   // wind: sliders are the means; with automatic weather the simulator lets them wander and the storm
   // forcing (cloud field at the orbiter) makes them rougher inside / under cumulonimbus
   let envQuiet = false;
-  function sendEnv(quiet = false) {
+  function sendEnv(quiet = false, ramp = null) {
+    // (ramp: seconds over which the simulator turns the wind to these values instead of stepping there)
     link.send({ type: 'env', wind_speed: +$('#wind').value, wind_dir: +$('#winddir').value, turbulence: +$('#turb').value,
-      auto: $('#wind-auto').checked, quiet: quiet === true || envQuiet });
+      auto: $('#wind-auto').checked, quiet: quiet === true || envQuiet, ...(typeof ramp === 'number' ? { ramp } : {}) });
   }
   bindRange('wind', (v) => `${v} m/s`, sendEnv);
   bindRange('winddir', (v) => `${v}°`, sendEnv);
@@ -540,26 +541,34 @@ async function main() {
 
   // ------------------------------------------------------------------ flight-simulator mode
   // environment presets go through the page's own controls, so the panels show what is flown
+  const ENV_KEYS = ['tod', 'doy', 'cbase', 'cthick', 'ccov', 'cdens', 'ctype', 'cirrus', 'rain', 'lightning', 'wind', 'winddir', 'turb'];
   function applyEnv(e) {
     envQuiet = true;
     if (e.preset) document.querySelector(`.presets button[data-preset="${e.preset}"]`)?.click();
-    for (const k of ['tod', 'doy', 'cbase', 'cthick', 'ccov', 'cirrus', 'wind', 'winddir', 'turb']) {
+    for (const k of ENV_KEYS) {
       if (e[k] == null) continue;
       const el = $('#' + k); el.value = e[k]; el.dispatchEvent(new Event('input'));
     }
     if (e.auto != null) $('#wind-auto').checked = !!e.auto;
+    if (e.cell != null) { $('#storm-cell').checked = !!e.cell; weather.settings.cell = !!e.cell; }
     envQuiet = false;
-    sendEnv(true);
+    sendEnv(true, e.ramp);
     if (!$('#wind-auto').checked) link.send({ type: 'storm', turb: 0, gust: 0, draft: 0 });
     clouds.invalidate();
   }
+  // the weather as the panels have it now (for the game mode: an incident turns it, the next flight gets it back)
+  const envGet = () => {
+    const e = { auto: $('#wind-auto').checked, cell: $('#storm-cell').checked };
+    for (const k of ENV_KEYS) if (k !== 'tod' && k !== 'doy') e[k] = +$('#' + k).value;
+    return e;
+  };
   const flightsim = new FlightSim({
     root: $('#flightsim'), button: $('#btn-flightsim'), link, world: A.world, terrain,
     // the browser build (simulator in the page) carries one site's data only: offer just that one
     sites: local ? A.sites.filter((s) => s.id === A.field) : A.sites, field: A.field, defaultField: A.defaultField,
     hooks: {
       switchField,
-      setMode, setCam: (m) => setCam(m), applyEnv, clearEpisode: () => clearEpisode(), toast, zh: zhEvent,
+      setMode, setCam: (m) => setCam(m), applyEnv, envGet, envSet: (e) => applyEnv(e), clearEpisode: () => clearEpisode(), toast, zh: zhEvent,
       // real time, and the HUD symbology (flight-path marker, guidance diamond) also outside the flight deck
       prepare: () => { const el = $('#ts'); if (+el.value !== 1) { el.value = 1; el.dispatchEvent(new Event('input')); } },
       setHud: (on) => { const was = settings.showHud; settings.showHud = on; $('#show-hud').checked = on; return was; },
@@ -720,7 +729,10 @@ async function main() {
     tcGear.classList.toggle('on', ctl.gear); tcChute.classList.toggle('on', ctl.chute);
     tcSb.style.width = `${Math.round(ctl.sb * 100)}%`;
     // stick forward (axis -1) = nose down, as W; the pad adds to the keys
-    inp.pitch = clamp1(keyAxis('pitch', k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'), 0.033) + touch.pitch + P.pitch);
+    // a jet flight with engines running: the up / down arrows are the throttle lever (held: 0.6 of its travel a
+    // second), the stick is W / S alone
+    const thr = flightsim.throttleStep(0.02 * (k('ArrowUp', 'ArrowUp') - k('ArrowDown', 'ArrowDown')));
+    inp.pitch = clamp1(keyAxis('pitch', thr ? k('KeyS', 'KeyS') - k('KeyW', 'KeyW') : k('KeyS', 'ArrowDown') - k('KeyW', 'ArrowUp'), 0.033) + touch.pitch + P.pitch);
     inp.roll = clamp1(keyAxis('roll', k('KeyD', 'ArrowRight') - k('KeyA', 'ArrowLeft'), 0.033) + touch.roll + P.roll);
     inp.yaw = clamp1(keyAxis('yaw', k('KeyE', 'KeyE') - k('KeyQ', 'KeyQ'), 0.033) + (touch.yawR ? 1 : 0) - (touch.yawL ? 1 : 0) + P.yaw);
     inp.sb = ctl.sb;
@@ -741,6 +753,10 @@ async function main() {
   const SUN_I = 20, MOON_I = 0.32;
   const contacts = [];
   const scrapeAt = new THREE.Vector3(), scrapeV = new THREE.Vector3(), rollFwd = new THREE.Vector3();
+  // where a burning part of the airframe (sim/incidents.py PARTS) smokes: body axes, forward / right / down [m]
+  const FIRE_AT = { nose: [16, 0, 0.4], wing_l: [-8, -6.5, 1.2], wing_r: [-8, 6.5, 1.2], fuselage: [0, 0, -1.6], tail: [-13, 0, -6],
+    aft: [-13.5, 0, -0.4], gear_n: [13.4, 0, 2.6], gear_l: [-5.6, -3.4, 2.7], gear_r: [-5.6, 3.4, 2.7] };
+  let fireAcc = 0;
   const sprayGears = [0, 1, 2].map(() => ({ c: null, wow: false, load: 0, spin: 1 }));
   // light on the near-ground particles (smoke, dust, spray): the sun as far as the clouds above the
   // vehicle let it through - cloudShadow() of glsl.js on the CPU with the cloud field's mean density -
@@ -1001,6 +1017,23 @@ async function main() {
           }
         }
       }
+      // a part on fire: flame and a trail of soot, left behind in the air the vehicle flies through
+      if (st.inc?.fires?.length && sdt > 0 && !st.paused) {
+        // (at speed the plume is drawn out into a streak: more puffs, each shorter-lived)
+        const fv = vel3.length(), lifeK = fv > 40 ? 0.45 : 1;
+        fireAcc += Math.min(sdt, 0.1) * Math.min(170, 34 + fv);
+        const nf = Math.floor(fireAcc); fireAcc -= nf;
+        for (const id of st.inc.fires) {
+          const b = FIRE_AT[id]; if (!b) continue;
+          shuttle.model.localToWorld(frdToLocal(b, scrapeAt));
+          for (let k = 0; k < nf; k++) {
+            const u = Math.random() * sdt, f = 0.1 + 0.15 * Math.random();
+            smoke.soot(scrapeAt.x - vel3.x * u, scrapeAt.y - vel3.y * u, scrapeAt.z - vel3.z * u,
+              wind3.x + (vel3.x - wind3.x) * f, vel3.y * f, wind3.z + (vel3.z - wind3.z) * f, 0.95, lifeK,
+              fv > 40 ? (Math.random() < 0.25 ? 0.12 : 0.4) : 0);
+          }
+        }
+      }
       sparks.update(sdt, { wake });
       sparkLight.intensity = sparks.light.I;
       if (sparks.light.I > 0) { sparkLight.position.copy(sparks.light.pos); sparkLight.color.copy(sparks.light.col); }
@@ -1124,7 +1157,12 @@ async function main() {
     const navList = flightsim.navMarks(st);
     const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next,
       dist: Math.hypot(m.e - st.pos[0], m.n - st.pos[1]) })) : null;
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp) } : null, hudOn, inCockpit,
+    // (game mode in the flight deck: the large windshield HUD and the large-format MDU pages, from flightsim.deck)
+    const game = flightsim.active, deck = game ? flightsim.deck || null : null;
+    // the runway in use: the site's own, or the one the tower diverted the flight to (st.alt)
+    const rwNow = st?.alt ? flightsim.activeRunway(st) : A.world.runway;
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), game, deck, rwNow,
+      lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null, hudOn, inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1139,13 +1177,14 @@ async function main() {
         // (the game mode's small map is a radar scope: track up, targets, rain echoes - ui/hud.js _drawRadar)
         const bc = document.body.classList;
         const radar = flightsim.active && !bc.contains('fs-full') && !bc.contains('map-big') && !MOBILE_MQ.matches;
-        hud.drawMap(st.pos, st.air?.track ?? 0, A.world.runway, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null),
+        hud.drawMap(st.pos, st.air?.track ?? 0, rwNow, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null),
           { radar, marks: navList, reach: flightsim.reach(st), rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
       }
     }
     meds.update({
-      st, plan: lastPlan, planPts: gncViz.planPts, mpc: lastMpc, trail: hud.trail, prof: hud.profHist, runway: A.world.runway,
+      st, plan: lastPlan, planPts: gncViz.planPts, mpc: lastMpc, trail: hud.trail, prof: hud.profHist, runway: rwNow,
       link: link.connected ? 'online' : link.offline ? 'local' : 'offline', night: U.uNight.value, cockpit: inCockpit,
+      game, deck, marks: game ? navList : null, reach: game ? flightsim.reach(st) : null,
     });
     flightsim.update(st, inp, rig.mode === 'cockpit');
     tutorial.update(st, inp);

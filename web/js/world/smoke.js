@@ -70,8 +70,9 @@ float hgp(float c, float g){ float g2 = g * g; return (1.0 - g2) / (12.566 * pow
 void main(){
   float r2 = dot(vQ, vQ);
   if (r2 > 1.0) discard;
-  float dust = step(1.5, vSeed);                          // seed + 2: abrasion dust instead of rubber smoke
-  float seed = vSeed - 2.0 * dust;
+  float soot = step(3.5, vSeed);                          // seed + 4: soot of a fire (black, glowing while young)
+  float dust = step(1.5, vSeed) - soot;                   // seed + 2: abrasion dust instead of rubber smoke
+  float seed = vSeed - 2.0 * dust - 4.0 * soot;
   // billowing structure: domain-warped fbm turning over slowly, plus rounded "cauliflower" lobes
   vec2 p = vQR * 1.5 + seed * 31.7;
   vec2 warp = vec2(fbm(p + vec2(0.0, vAge * 0.35)), fbm(p + vec2(5.2, -vAge * 0.28)));
@@ -103,7 +104,11 @@ void main(){
   // thin smoke slightly blue-white, dense core grey (some soot)
   vec3 alb = mix(vec3(0.86, 0.88, 0.93), vec3(0.62, 0.62, 0.63), smoothstep(0.3, 1.4, tau));
   alb = mix(alb, mix(vec3(0.50, 0.47, 0.43), vec3(0.34, 0.32, 0.30), smoothstep(0.3, 1.4, tau)), dust);
+  alb = mix(alb, mix(vec3(0.20, 0.19, 0.18), vec3(0.035, 0.03, 0.03), smoothstep(0.2, 1.0, tau)), soot);
   vec3 col = alb * (sun + sky + gnd);
+  // a fire's youngest puffs are the flame itself: yellow-white core, orange and then dull red as it cools
+  float hot = soot * exp(-vAge * 7.0) * smoothstep(0.05, 0.6, dens);
+  col += mix(vec3(1.2, 0.14, 0.02), vec3(9.0, 4.6, 1.3), exp(-vAge * 9.0)) * hot * 2.2;
   outColor = vec4(col * a, a);
 }`;
 
@@ -217,6 +222,28 @@ export class TireSmoke {
     P.heat[k] = 0.15 + r() * 0.25;                // friction-heated, but mineral dust is heavy
     P.rot[k] = r() * 6.283; P.rotv[k] = gauss() * 0.35;
     P.seed[k] = 2 + r() * 0.999;
+    this.active = true;
+  }
+
+  /**
+   * flame and soot of a fire on the airframe (three world position; velocity of the air it is released into, m/s)
+   * @param {number} a0 initial column density (0..1)
+   */
+  soot(px, py, pz, vx, vy, vz, a0, lifeK = 1, age0 = 0) {
+    if (this.n >= MAX) return;
+    const P = this.p, k = this.n++;
+    const r = Math.random;
+    P.x[k] = px + gauss() * 0.35; P.y[k] = py + r() * 0.3; P.z[k] = pz + gauss() * 0.35;
+    P.vx[k] = vx + gauss() * 0.6; P.vy[k] = vy + 1.2 + r() * 2.0; P.vz[k] = vz + gauss() * 0.6;
+    P.tx[k] = gauss() * 0.6; P.ty[k] = gauss() * 0.3; P.tz[k] = gauss() * 0.6;
+    P.age[k] = age0;                              // (released already cooled: the airstream blows a flame short)
+    P.life[k] = (5.0 + r() * 5.0) * lifeK + age0;
+    P.s0[k] = 0.8 + r() * 0.6;
+    P.k[k] = 6 * (0.7 + r() * 0.6);               // a dense plume: it spreads slower than tyre smoke
+    P.a0[k] = a0 * (0.75 + 0.25 * r()) * 1.6;
+    P.heat[k] = 3.0 + r() * 2.0;                  // a fire's plume is far hotter than tyre smoke
+    P.rot[k] = r() * 6.283; P.rotv[k] = gauss() * 0.5;
+    P.seed[k] = 4 + r() * 0.999;
     this.active = true;
   }
 

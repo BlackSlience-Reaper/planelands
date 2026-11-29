@@ -84,6 +84,7 @@ export const FUELS = [
   { id: 'cg_fwd', name: '重心偏前', desc: '前舱推进剂没排掉：落地前把它排放掉' },
   { id: 'lateral', name: '左右不平衡', desc: '左后舱比右后舱重：用交输配平' },
   { id: 'heavy', name: '超重 + 缺油', desc: '推进剂多、重心偏、APU 油少' },
+  { id: 'payload', name: '带载返场', desc: '货舱里带回一颗卫星：重心超后限、超过最大着陆重量。排后舱把重心拉回来——前舱是唯一的配重，别排；重量减不下来，按超重着陆' },
   { id: 'random', name: '随机', desc: '起飞后自己看系统面板' },
 ];
 
@@ -97,8 +98,8 @@ export const DIFFICULTIES = [
 
 export const INC_LEVELS = [
   { id: 'off', name: '关', desc: '不出意外（机体健康仍会记录过载、超速和硬着陆）' },
-  { id: 'some', name: '偶尔', desc: '偶尔出点状况：鸟撞、APU 故障、起落架卡住……' },
-  { id: 'many', name: '频繁', desc: '状况不断，考验处置能力' },
+  { id: 'some', name: '偶尔', desc: '偶尔出点状况：鸟撞、APU 故障、起落架卡住、天气转坏、塔台换跑道 / 让你盘旋等待 / 指挥备降、发动机起火或熄火……' },
+  { id: 'many', name: '频繁', desc: '状况不断，考验处置能力：一次飞行里可能连着来几样' },
 ];
 
 // per-channel autopilot (the Orbiter's PITCH / ROLL-YAW AUTO-CSS, SPD BK and BODY FLAP AUTO-MAN switches)
@@ -123,12 +124,14 @@ const KEYS = [
   ['U / I', '俯仰 / 滚转通道交给自动驾驶 ⇄ 自己飞'], ['O', '减速板：自动 ⇄ 手动'],
   ['L', '体襟翼：自动配平 ⇄ 手动'], ['[ / ]', '体襟翼上收 / 下放（按住，手动时）'],
   ['T', '显示 / 隐藏系统面板（APU、液压、油舱、重心、舵面）'], ['8 / 9 / 0', '关停 / 启动 APU 1 / 2 / 3'],
-  ['J / K', '前舱 / 后舱推进剂排放（再按一次停止）'], [', / .', '后舱交输：向左舱 / 向右舱（再按一次关闭）'],
+  ['J / K', '前舱 / 后舱推进剂排放（再按一次停止；离地 1500 m 以下或放轮后阀门锁死）'], [', / .', '后舱交输：向左舱 / 向右舱（再按一次关闭）'],
 ];
 // the jet-ferry flights' own keys (shown in the help while one is flown)
 const JET_KEYS = [
-  ['= / -', '加 / 减油门（按住连续；Shift+= 起飞推力，Shift+- 慢车）'], ['Y', '油门：自动油门 ⇄ 手动'],
-  ['V V', '关车（两秒内按两次；滑跑中 = 中止起飞）'], ['S（地面）', '抬前轮：带杆，飞机按俯仰速率抬头'], ['G', '起落架收 / 放（喷气转场可以收）'],
+  ['↑ / ↓', '加 / 减油门（按住连续；发动机运转时方向键上下是油门，推拉杆用 W / S）'],
+  ['= / -', '也是加 / 减油门；Shift+= 起飞推力，Shift+- 慢车'], ['Y', '油门：自动油门 ⇄ 手动'],
+  ['V V', '关车（两秒内按两次；滑跑中 = 中止起飞）'], ['Shift+1…4', '单台发动机：关车（起火时）/ 空中重新点火（熄火后，170 kt 以上）'],
+  ['/', '供油选择：两箱 → 只用前箱 → 只用后箱'], ["; / '", '燃油转输泵：往前箱调 / 往后箱调（再按一次停）'], ['S（地面）', '抬前轮：带杆，飞机按俯仰速率抬头'], ['G', '起落架收 / 放（喷气转场可以收）'],
 ];
 
 // protections of the path law (st.path.prot): the chip, and what the cue line says about it
@@ -144,6 +147,22 @@ const JET_PHASE = { HOLD: '等待起飞', ROLL: '起飞滑跑', ROTATE: '抬轮'
 const GRADE_TEXT = { S: '教科书式着陆', A: '漂亮的着陆', B: '合格', C: '勉强落地', D: '硬着陆', F: '坠毁' };
 const ITEM_LABEL = { sink: '接地下沉率', point: '接地点', centreline: '偏离中线', speed: '接地速度', rollout: '滑跑' };
 const REGION = { wing_l: '左翼尖', wing_r: '右翼尖', tail: '体襟翼', nozzle: '发动机喷管', belly: '机腹', upper: '机背', fin: '垂尾', nose: '机头' };
+// the airframe's parts (sim/incidents.py PARTS)
+const PART = { nose: '机头', wing_l: '左翼', wing_r: '右翼', fuselage: '机身', tail: '垂尾', aft: '后机身', gear_n: '前起落架', gear_l: '左主起落架', gear_r: '右主起落架' };
+const ENG = ['左外', '左内', '右内', '右外'];
+/** the worst part of the airframe: [id, health %] */
+function worstPart(inc) {
+  let id = null, h = 100;
+  for (const [k, v] of Object.entries(inc?.parts || {})) if (v < h) { h = v; id = k; }
+  return [id, id === null ? (inc?.hull ?? 100) : h];
+}
+/** head (+ = from ahead) and cross (+ = from the right) wind [m/s] on the landing runway end in use */
+function rwyWind(st, rw) {
+  const end = st.gnc?.rwy || st.pw?.dest, e = st.env;
+  if (!rw || !e || !end || !(e.wind > 0)) return null;
+  const hdg = rw.heading_deg + (String(end) === String(rw.ends?.[1]) ? 0 : 180), d = (e.dir - hdg) * D2R;
+  return { head: e.wind * Math.cos(d), cross: e.wind * Math.sin(d), end };
+}
 
 // ------------------------------------------------------------------------------------------ warnings
 /**
@@ -194,9 +213,14 @@ function jetWarnings(st) {
   if (!p || !p.eng) return out;
   const e = p.eng, a = st.air || {}, gear = st.gear || {};
   const failed = e.failed.map((f, i) => (f ? i + 1 : 0)).filter(Boolean);
-  if (failed.length && !p.glide) {
+  // (a burning engine is reported as the fire, not as the failure it becomes once shut down)
+  const out1 = e.run.map((r, i) => (!r && !e.failed[i] && !e.fire?.[i] ? i + 1 : 0)).filter(Boolean);
+  if (out1.length && out1.length < e.run.length && !p.glide && st.status === 'FLIGHT' && e.run.some(Boolean)) {
+    out.push({ id: 'flameout', level: 1, text: `ENG ${out1.join(' ')} OUT`, zh: `${out1.join('、')} 号发动机熄火（没坏）：保持 170 kt 以上，按 Shift+${out1[0]} 重新点火`, say: 'Engine out' });
+  }
+  if (failed.length && !p.glide && !failed.every((n) => e.fire?.[n - 1])) {
     out.push({ id: 'engfail', level: 2, text: `ENG ${failed.join(' ')} FAIL`, say: 'Engine failure',
-      zh: st.status === 'TAKEOFF' && (a.keas ?? 0) < 150 ? '发动机失效：中止起飞 — 收油门（Shift+-），按住刹车 B' : `${failed.join('、')} 号发动机失效：蹬舵保持方向，继续爬升` });
+      zh: st.status === 'TAKEOFF' && (a.keas ?? 0) < 150 ? '发动机失效：中止起飞 — 按住 ↓ 收油门，按住刹车 B' : `${failed.join('、')} 号发动机失效：蹬舵保持方向，继续爬升` });
   }
   if (p.cap > 0 && !p.glide && p.fuel < 1200) out.push({ id: 'jetfuel', level: p.fuel < 400 ? 2 : 1, text: 'FUEL LOW', zh: `燃油只剩 ${Math.round(p.fuel)} kg`, say: 'Fuel' });
   if (p.glide && e.run.some(Boolean) && st.status === 'FLIGHT') out.push({ id: 'cutnow', level: 1, text: 'ENGINE CUT', zh: '到关车点了：按两次 V 关车，转入滑翔进场', say: 'Cut engines' });
@@ -257,8 +281,21 @@ function sysWarnings(st) {
   if (leak.length) out.push({ id: 'apuleak', level: 1, text: `APU ${leak.join(' ')} LEAK`, zh: `燃料泄漏：关掉 APU ${leak.join('、')}（按 ${leak.map((n) => [8, 9, 0][n - 1]).join(' / ')}）隔离`, say: 'A P U leak' });
   const cg = s.cg && s.cg.state;
   if (cg && cg !== 'ok') {
-    out.push({ id: 'cg', level: 1, text: `CG ${{ fwd: 'FWD', aft: 'AFT', left: 'LEFT', right: 'RIGHT' }[cg]}`,
-      zh: { fwd: '重心偏前：排放前舱 J', aft: '重心偏后：排放后舱 K', left: '重心偏左：向右舱交输 .', right: '重心偏右：向左舱交输 ,' }[cg] });
+    // the dump valves are locked low down and with the gear down (sim/systems.py DUMP_MIN_AGL): then the CG stays
+    const locked = s.dump_ok === false && (cg === 'fwd' || cg === 'aft');
+    out.push({ id: 'cg', level: cg === 'aft' ? 2 : 1, text: `CG ${{ fwd: 'FWD', aft: 'AFT', left: 'LEFT', right: 'RIGHT' }[cg]}`,
+      zh: locked ? { fwd: '重心偏前，排放阀已锁：提前带杆、柔和拉平', aft: '重心偏后，排放阀已锁：飞机不稳，动作要小' }[cg]
+        : { fwd: '重心偏前：排放前舱 J', aft: '重心偏后：排放后舱 K（飞机会越来越不稳，尽快）', left: '重心偏左：向右舱交输 .', right: '重心偏右：向左舱交输 ,' }[cg] });
+  }
+  if (s.heavy && st.status === 'FLIGHT' && (!st.pw || st.pw.glide)) {
+    out.push({ id: 'heavy', level: 1, text: 'OVERWEIGHT', zh: `超过最大着陆重量 ${((s.mass_ldg - s.mass_max) / 1000).toFixed(1)} t${s.dump_ok ? '：排放推进剂减重，注意重心' : '：接地后先放伞，慢点上刹车'}` });
+  }
+  const bh = s.brake?.heat ?? 0;
+  if (bh >= 0.8) out.push({ id: 'brakehot', level: bh >= 1 ? 2 : 1, text: bh >= 1 ? 'BRAKE OVERHEAT' : 'BRAKES HOT', zh: bh >= 1 ? `刹车超过能量上限（${Math.round(bh * 100)}%），正在衰退：松刹车，靠减速伞` : `刹车很热（${Math.round(bh * 100)}%）：松一点，让减速伞多干活`, say: bh >= 1 ? 'Brakes' : undefined });
+  const j = s.jet;
+  if (j && st.pw && !st.pw.glide) {
+    if (j.usable <= 0 && j.fuel > 1) out.push({ id: 'starve', level: 2, text: 'FUEL STARVATION', zh: '供油的油箱空了：按 / 换供油箱，或用转输泵把油调过来', say: 'Fuel' });
+    else if (j.feed_fault) out.push({ id: 'feed', level: 1, text: 'FUEL FEED', zh: `${j.feed_fault === 'a' ? '后' : '前'}油箱供油阀卡死：用转输泵把那箱油调到${j.feed_fault === 'a' ? "前箱（;）" : "后箱（'）"}` });
   }
   return out;
 }
@@ -274,7 +311,23 @@ function incWarnings(st, ground) {
     out.push({ id: 'gearfault', level: 2, text: 'GEAR FAULT', say: 'Gear fault',
       zh: st.mode === 'MANUAL' ? '起落架卡在上锁：再按两次 G（收 → 放）重新放' : '起落架卡在上锁：备用释放 4 秒内放下' });
   }
-  if (c.hull < 40) out.push({ id: 'hull', level: 2, text: 'HULL', zh: `机体严重受损（${Math.round(c.hull)}%）：别再拉大过载、别超速`, say: 'Structure' });
+  // fire first: where, and what puts it out (an engine fire: sim/engines.py; a leak fire: the APU; else the stop)
+  const ef = (st.pw?.eng?.fire || []).map((f, i) => (f ? i + 1 : 0)).filter(Boolean);
+  if (ef.length) out.push({ id: 'engfire', level: 2, text: `ENG ${ef.join(' ')} FIRE`, zh: `${ef.join('、')} 号发动机起火：按 Shift+${ef[0]} 关掉它`, say: 'Engine fire' });
+  {
+    const leak = st.sys?.apu?.some((a) => a.leak), down = ground || !!st.gear?.wow?.some(Boolean);
+    const burn = (c.fires || []).filter((f) => !(f === 'aft' && (ef.length || leak)));
+    if (leak && c.fires?.includes('aft')) out.push({ id: 'fire_apu', level: 2, text: 'FIRE · AFT', say: 'Fire', zh: '后机身起火：泄漏的联氨烧起来了，关掉漏油的 APU' });
+    if (burn.length) {
+      const names = burn.map((f) => PART[f]).join('、');
+      out.push({ id: 'fire', level: 2, text: `FIRE · ${burn[0].toUpperCase().replace('_', ' ')}${burn.length > 1 ? ` +${burn.length - 1}` : ''}`, say: 'Fire',
+        zh: down ? `${names}起火：尽快刹停，停稳后消防车来灭` : `${names}起火：尽快落地` });
+    }
+  }
+  const [wp, wh] = worstPart(c);
+  if (wh < 40) out.push({ id: 'hull', level: 2, text: 'STRUCTURE', zh: `${PART[wp] || '机体'}严重受损（${Math.round(wh)}%）：别再拉大过载、别超速`, say: 'Structure' });
+  if (c.chute_fail) out.push({ id: 'chutefail', level: 1, text: 'CHUTE FAIL', zh: '减速伞没放出来：只能靠刹车，分几次踩，别把刹车烧了' });
+  if (c.nws_lost && ground) out.push({ id: 'nws', level: 1, text: 'NWS FAIL', zh: '前轮转向失效：用方向舵和差动刹车保持中线' });
   if (c.tyre) {
     const sd = c.tyre === 'left' ? '左' : '右', other = c.tyre === 'left' ? '右' : '左';
     out.push({ id: 'tyre', level: 1, text: 'TYRE', zh: `${sd}主轮爆胎：向${other}蹬舵 ${c.tyre === 'left' ? 'E' : 'Q'} 保持中线，${sd}侧刹车失效` });
@@ -282,6 +335,7 @@ function incWarnings(st, ground) {
   if (ground) return out;
   if (c.fd_lost) out.push({ id: 'fdfail', level: 1, text: 'FD FAIL', zh: '雷击：飞行指引暂时失效，保持姿态，十几秒后恢复' });
   if (c.airdata_bad) out.push({ id: 'airdata', level: 1, text: 'AIR DATA', zh: '大气数据探头受损：空速不可用，看高度、升降率和指引' });
+  if (c.sb_jam) out.push({ id: 'sbjam', level: 1, text: 'SPEEDBRAKE', zh: '减速板驱动受损，只剩一成速度：能量要提前管' });
   if (c.elevon !== null && c.elevon !== undefined) out.push({ id: 'elevon', level: 1, text: 'ELEVON', zh: `${ELEVON[c.elevon]}升降副翼作动器受损：操纵变迟钝，动作要柔和` });
   if (c.windshield) out.push({ id: 'windshield', level: 1, text: 'WINDSHIELD', zh: '风挡破裂：看不清就看仪表' });
   return out;
@@ -406,7 +460,9 @@ export class FlightSim {
     this._check = null; this._checkId = 0; this._checkKey = '';
     this.env = 'keep';
     this.fuel = 'nominal';
-    this.incLevel = 'off';             // incidents of the next flight (not remembered: every session starts calm)
+    // incidents of the next flight: the player's last choice
+    this.incLevel = localStorage.getItem('pl.fs.inc') || 'off';
+    if (!INC_LEVELS.some((d) => d.id === this.incLevel)) this.incLevel = 'off';
     this.difficulty = localStorage.getItem('pl.fs.diff') || 'easy';
     if (!DIFFICULTIES.some((d) => d.id === this.difficulty)) this.difficulty = 'easy';
     this._lesson = false;              // the tutorial's flights: never any incidents
@@ -426,6 +482,11 @@ export class FlightSim {
     this.engAudio = new EngineAudio(this.audio);
     this.warn = [];
     this._warnIds = new Set();
+    // what the flight deck's own displays show in the game mode (ui/hud.js, ui/meds.js read it through main.js):
+    // { cue (plain text of the cue line), warn (evalWarnings), atc ([{ t, text }], newest last), route }; null
+    // while the game mode is not flown
+    this.deck = null;
+    this._thrToast = 0;
     this._ep = null; this._scored = false; this._finalT = 0; this._lastFt = null;
     this._build();
     button.addEventListener('click', () => (this.active ? this.toggleHelp(true) : this.open()));
@@ -438,6 +499,7 @@ export class FlightSim {
       <div id="fs-impact"></div>
       <div id="fs-vignette"></div>
       <div id="fs-alert"><div class="fs-master"><b>MASTER</b><span></span></div><ul></ul></div>
+      <div id="fs-why" class="glass" title="现在发生了什么，为什么这样建议"><h4>态势 <span class="dim">原因 → 建议</span></h4><ul></ul></div>
       <div id="fs-panel" class="glass">
         <canvas id="fs-fd" width="344" height="118" title="飞行指引：琥珀色 = 制导建议，青色 = 你的指令，白色 = 飞机实际状态"></canvas>
         <div class="fs-side">
@@ -469,19 +531,25 @@ export class FlightSim {
         <h4>液压动力 <span class="dim">APU</span><em id="fs-sys-hyd"></em></h4>
         <div class="fs-apus">${[1, 2, 3].map((n) => `<div class="fs-apu" data-i="${n - 1}"><label>${n} 号</label><div class="fs-gauge"><i></i></div><b></b><button data-apu="${n - 1}" title="${[8, 9, 0][n - 1]}：关停 / 启动"></button></div>`).join('')}</div>
         <h4 class="fs-sec">配重 <span class="dim">剩余推进剂</span><em id="fs-mass"></em></h4>
+        <div class="fs-wbar" id="fs-wbar" title="着陆重量（不含会烧掉的喷气燃油）；竖线 = 最大着陆重量 104 t，超过就是超重着陆：接地更快、刹车更热"><i></i><s></s><b></b></div>
         <div class="fs-tanks">
-          <canvas id="fs-cg" width="96" height="96" title="重心位置：方框 = 允许范围，上 = 机头"></canvas>
+          <canvas id="fs-cg" width="96" height="96" title="重心位置：方框 = 允许范围，上 = 机头；箭头 = 现在开着的阀门正把重心往哪边带"></canvas>
           <div class="fs-tk">
             <div data-t="fwd"><label>前舱</label><div class="fs-gauge"><i></i></div><b></b></div>
             <div data-t="aft_l"><label>左后舱</label><div class="fs-gauge"><i></i></div><b></b></div>
             <div data-t="aft_r"><label>右后舱</label><div class="fs-gauge"><i></i></div><b></b></div>
+            <div data-t="payload" title="货舱里带回来的载荷：排不掉"><label>货舱</label><div class="fs-gauge"><i></i></div><b></b></div>
           </div>
         </div>
+        <div class="fs-dumpst" id="fs-dumpst" title="排放和交输都有流量限制，要提前做；离地 1500 m 以下或起落架放下后排放阀锁死（推进剂有毒、遇火即燃，不能在近地面和轮舱附近排）"></div>
         <div class="fs-valves">
           <button data-v="dump_fwd" title="J：把前舱的推进剂排到机外（再按一次停止）">排掉前舱 <kbd>J</kbd></button><button data-v="dump_aft" title="K：把两个后舱的推进剂排到机外（再按一次停止）">排掉后舱 <kbd>K</kbd></button>
           <button data-v="xl" title=",：把右后舱的推进剂抽到左后舱（再按一次关闭）">◀ 往左舱调 <kbd>,</kbd></button><button data-v="xr" title=".：把左后舱的推进剂抽到右后舱（再按一次关闭）">往右舱调 ▶ <kbd>.</kbd></button>
         </div>
+        <div class="fs-trimrow" id="fs-trim" title="配平：重心偏前，升降副翼和体襟翼要上偏才抬得住机头，拉平时剩下的行程就少；偏后则下偏，体襟翼顶到头说明重心太靠后"></div>
         <div class="fs-jetsys" id="fs-jetsys"></div>
+        <h4 class="fs-sec">机体 <span class="dim">各部件</span><em id="fs-hullt"></em></h4>
+        <div class="fs-body"><canvas id="fs-parts" width="84" height="112" title="各部件健康：绿 = 完好，黄 = 受损，红 = 严重，闪烁 = 起火"></canvas><ul id="fs-partlist"></ul></div>
         <div class="fs-surf" title="舵面实际位置：升降副翼 左 / 右（内外侧平均，正 = 后缘向下），体襟翼（正 = 向下），方向舵，减速板">
           <div><label>升降副翼 左</label><b data-s="el"></b></div><div><label>右</label><b data-s="er"></b></div>
           <div><label>体襟翼</label><b data-s="bf"></b></div><div><label>方向舵</label><b data-s="rud"></b></div>
@@ -543,6 +611,8 @@ export class FlightSim {
       pause: q('#fs-pause') };
     this.chips = Object.fromEntries([...this.root.querySelectorAll('.fs-chips [data-c]')].map((e) => [e.dataset.c, e]));
     this.el.sys = q('#fs-sys'); this.el.sysHyd = q('#fs-sys-hyd'); this.el.cg = q('#fs-cg'); this.el.mass = q('#fs-mass');
+    this.el.why = q('#fs-why'); this.el.whyList = q('#fs-why ul'); this.el.wbar = q('#fs-wbar'); this.el.dumpst = q('#fs-dumpst');
+    this.el.trim = q('#fs-trim'); this.el.parts = q('#fs-parts'); this.el.partList = q('#fs-partlist'); this.el.hullT = q('#fs-hullt');
     this.apuRows = [...this.root.querySelectorAll('.fs-apu')].map((r) => ({ bar: r.querySelector('i'), val: r.querySelector('b'), btn: r.querySelector('button') }));
     this.tankRows = Object.fromEntries([...this.root.querySelectorAll('.fs-tk [data-t]')].map((r) => [r.dataset.t, { bar: r.querySelector('i'), val: r.querySelector('b') }]));
     this.valves = Object.fromEntries([...this.root.querySelectorAll('.fs-valves [data-v]')].map((b) => [b.dataset.v, b]));
@@ -557,6 +627,8 @@ export class FlightSim {
     this.sysBtn = q('.fs-sysbtn');
     const dpr = Math.min(devicePixelRatio || 1, 2);
     this.el.fd.width = 344 * dpr; this.el.fd.height = 118 * dpr; this.fdDpr = dpr;
+    // (the small canvases are drawn in CSS pixels scaled by dpr: their bitmaps have to be that large)
+    this.el.cg.width = this.el.cg.height = 96 * dpr; this.el.parts.width = 84 * dpr; this.el.parts.height = 112 * dpr;
     this.root.addEventListener('click', (e) => {
       const b = e.target.closest('button'); if (!b) return;
       if (b.closest('#fs-dep')) {
@@ -570,7 +642,11 @@ export class FlightSim {
       if (b.parentElement.id === 'fs-site') { if (b.dataset.id !== this.field) this.hooks.switchField?.(b.dataset.id); return; }
       if (b.parentElement.id === 'fs-env') { this.env = b.dataset.id; this._syncDialog(); return; }
       if (b.parentElement.id === 'fs-fuel') { this.fuel = b.dataset.id; this._syncDialog(); return; }
-      if (b.parentElement.id === 'fs-inc') { this.incLevel = b.dataset.id; this._syncDialog(); return; }
+      if (b.parentElement.id === 'fs-inc') {
+        this.incLevel = b.dataset.id; localStorage.setItem('pl.fs.inc', this.incLevel);
+        this.hooks.toast(INC_LEVELS.find((d) => d.id === this.incLevel).desc);
+        this._syncDialog(); return;
+      }
       if (b.parentElement.id === 'fs-diff') {
         this.difficulty = b.dataset.id; localStorage.setItem('pl.fs.diff', this.difficulty);
         this.hooks.toast(DIFFICULTIES.find((d) => d.id === this.difficulty).desc);
@@ -579,6 +655,9 @@ export class FlightSim {
       if (b.dataset.axis) { this._axis(b.dataset.axis); b.blur(); return; }
       if (b.dataset.apu) { this._apu(+b.dataset.apu); b.blur(); return; }
       if (b.dataset.v) { this._valve(b.dataset.v); b.blur(); return; }
+      if (b.dataset.eng) { this._engine(+b.dataset.eng); b.blur(); return; }
+      if (b.dataset.feed) { this._sysSend({ feed: b.dataset.feed }); b.blur(); return; }
+      if (b.dataset.xfer) { this._xfer(+b.dataset.xfer); b.blur(); return; }
       const a = b.dataset.a;
       if (a === 'pause') { this.pause(); b.blur(); return; }
       if (b.closest('#fs-pause')) this.pause(false);        // every item of the Esc menu lets the flight go on
@@ -668,6 +747,8 @@ export class FlightSim {
   _syncFold(cockpit) {
     // (unless the pilot chose: folded in the flight deck, and wherever the stick flies the path - the diamond in
     // the view is the guidance there; the 'real' level's angle-of-attack law needs the instrument)
+    // (fs-deck: the flight deck's windshield HUD and displays carry the warnings and the cue there - style.css)
+    if (!!cockpit !== this._deckCls) { this._deckCls = !!cockpit; document.body.classList.toggle('fs-deck', this._deckCls); }
     const fold = !this._lesson && !PHONE_MQ.matches && (this.fold[cockpit ? 'in' : 'out'] ?? (cockpit || this.difficulty !== 'real'));
     if (fold === this._fold) return;
     this._fold = fold;
@@ -963,6 +1044,7 @@ export class FlightSim {
     if (o.env) this.env = o.env;
     if (o.fuel) this.fuel = o.fuel;
     this._lesson = !!o.lesson;           // the lesson's flights: no incidents, default autopilot channels
+    this._envRestore();
     if (!this.link.connected) { this.hooks.toast('模拟飞行需要 6-DOF 仿真（现在是离线预览，没有气动模型）', 'warn'); return; }
     if (!o.lhLeg2) this._lhLeg2 = null;
     if (this.kind === 'long' && !o.lesson && !o.lhLeg2) {
@@ -1029,12 +1111,20 @@ export class FlightSim {
     this.hooks.setMode('MANUAL', false);
     this._scored = false; this._finalT = 0; this._lastFt = null; this._report = null;
     this._flightKey = this._lesson ? null : this._recordKey();
+    // (the states still arriving from the flight that just ended are not the new flight's: its tower is ignored)
+    this._wxEp = this.link.latest?.episode ?? null;
     this._clearIncidents();
     this.audio.silence();
   }
   restart() {
     if (!this.active) return;
+    this._envRestore();
     this._fly();
+  }
+  /** the weather as it was before an incident turned it (sim/incidents.py wx): for the next flight */
+  _envRestore() {
+    clearTimeout(this._wxT);
+    if (this._envSaved) { this.hooks.envSet?.(this._envSaved); this._envSaved = null; }
   }
   toggleMode() {
     if (!this.active) return;
@@ -1044,12 +1134,14 @@ export class FlightSim {
   exit() {
     if (!this.active) return;
     this.pause(false);
-    this.active = false;
-    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold');
-    this._fold = null;
+    this.active = false; this.deck = null;
+    document.body.classList.remove('flightsim', 'fs-full', 'fs-sys', 'fs-fold', 'fs-deck');
+    document.body.style.removeProperty('--why-h');
+    this._fold = null; this._deckCls = null;
     this.button.classList.remove('on');
     this.el.score.classList.remove('on'); this.toggleHelp(false); this.close();
-    this._showWarnings([]);
+    this._envRestore();
+    this._showWarnings([]); this._showWhy([]);
     this._clearIncidents();
     this.audio.silence();
     this.engAudio.update(null);
@@ -1109,13 +1201,17 @@ export class FlightSim {
     this._chips(st, inp, manual);
     this._sys(st);
     this._jet(st, inp, manual);
-    this.el.cue.innerHTML = this._cue(st, manual);
+    const cue = this._cue(st, manual);
+    if (cue !== this._cueHtml) { this._cueHtml = cue; this.el.cue.innerHTML = cue; this._cueText = this.el.cue.textContent; }
     // warnings
     const list = st.paused ? [] : evalWarnings(st);
     const fresh = list.filter((x) => !this._warnIds.has(x.id));
     this._warnIds = new Set(list.map((x) => x.id));
     this._showWarnings(list);
     if (st.paused || st._replay) this.audio.silence(); else { this.audio.update(list, fresh); this._callouts(st, list); }
+    const why = st.paused || st._replay ? [] : this._why(st, manual);
+    this._showWhy(why);
+    this.deck = { cue: this._cueText || '', warn: list, why, atc: this._atc || [], route: this.routeName || '' };
     // landing report
     const L = st.landing;
     if (L && L.final && !this._scored) {
@@ -1143,6 +1239,11 @@ export class FlightSim {
   _jetKey(e) {
     const st = this.link.latest, p = st?.pw;
     if (!p) return false;
+    // one engine: Shift+1..4 (shut down / relight); fuel feed selector and transfer pump
+    const en = e.shiftKey ? { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3 }[e.code] : undefined;
+    if (en !== undefined) { if (!e.repeat) this._engine(en); return true; }
+    if (e.code === 'Slash' && st.sys?.jet) { if (!e.repeat) { const j = st.sys.jet, n = { both: 'fwd', fwd: 'aft', aft: 'both' }[j.feed] || 'both'; this._sysSend({ feed: n }); this.hooks.toast(`供油：${{ both: '前后两箱一起', fwd: '只用前油箱', aft: '只用后油箱' }[n]}`); } return true; }
+    if ((e.code === 'Semicolon' || e.code === 'Quote') && st.sys?.jet) { if (!e.repeat) this._xfer(e.code === 'Semicolon' ? -1 : 1); return true; }
     const up = e.code === 'Equal' || e.code === 'NumpadAdd', dn = e.code === 'Minus' || e.code === 'NumpadSubtract';
     if (up || dn) {
       if (st.mode === 'MANUAL' && st.axis?.thr === 'AUTO') { if (!e.repeat) this.hooks.toast('油门在自动油门：先按 Y 切到手动'); return true; }
@@ -1166,6 +1267,41 @@ export class FlightSim {
     }
     return false;
   }
+  /** the throttle keys held (main.js, every control tick of a jet flight with engines running): move the lever by d.
+   *  true: the arrows are the throttle now (false: no engines to set - they are the stick) */
+  throttleStep(d) {
+    const st = this.link.latest, p = st?.pw;
+    if (!this.active || !p || !p.eng?.run?.some(Boolean)) return false;
+    if (!d) return true;
+    if (st.mode === 'MANUAL' && st.axis?.thr === 'AUTO') {
+      const now = performance.now();
+      if (now - this._thrToast > 3000) { this._thrToast = now; this.hooks.toast('油门在自动油门：先按 Y 切到手动'); }
+      return true;
+    }
+    const lv = clamp((this._lever ?? p.lever ?? 0) + d, 0, 1);
+    if (lv !== this._lever) { this._lever = lv; this.link.send({ type: 'engines', ep: st.episode, throttle: lv }); }
+    return true;
+  }
+  /** one engine by hand: a running one is shut down (at once when it burns, else asked twice), a stopped one relit */
+  _engine(i) {
+    const st = this.link.latest, e = st?.pw?.eng;
+    if (!this.active || !e) return;
+    if (e.failed[i]) { this.hooks.toast(`${i + 1} 号发动机已经坏了，点不着`, 'warn'); return; }
+    if (!e.run[i]) { this.link.send({ type: 'engines', ep: st.episode, start: i }); return; }
+    const now = performance.now();
+    if (e.fire?.[i] || (this._engArm?.[0] === i && now - this._engArm[1] < 2500)) {
+      this._engArm = null;
+      this.link.send({ type: 'engines', ep: st.episode, stop: i });
+    } else {
+      this._engArm = [i, now];
+      this.hooks.toast(`再按一次 Shift+${i + 1} 关掉 ${i + 1} 号发动机（${ENG[i]}）`, 'warn', 2500);
+    }
+  }
+  /** transfer pump between the two jet tanks: dir -1 toward the forward tank, +1 toward the aft one; again = off */
+  _xfer(dir) {
+    const j = this.link.latest?.sys?.jet; if (!this.active || !j) return;
+    this._sysSend({ xfer: j.xfer === dir ? 0 : dir });
+  }
   /** per frame: engine row of the flight panel, engines + jet fuel in the systems panel, the engine sound */
   _jet(st, inp, manual) {
     const p = st.pw, jet = !!p;
@@ -1184,11 +1320,17 @@ export class FlightSim {
       + `<b class="${p.fuel < 1200 ? 'bad' : ''}">${(p.fuel / 1000).toFixed(1)}</b><small>t${mins !== null && mins < 99 ? ` · ${Math.round(mins)} 分` : ''}</small>`;
     if (this._engHtml !== html1) { this._engHtml = html1; this.root.querySelector('#fs-eng').innerHTML = html1; }
     if (!document.body.classList.contains('fs-sys')) return;
-    const names = ['左外', '左内', '右内', '右外'];
     const left = mins !== null && mins < 99 ? `还能飞 ${Math.round(mins)} 分` : '';
-    const html2 = `<h4>发动机燃油 <span class="dim">${p.glide ? '已转入滑翔' : JET_PHASE[p.phase] || p.phase}</span><em title="现在每小时烧 ${Math.round(flow)} kg">${left}</em></h4>`
-      + `<div class="fs-engcells">${e.n.map((v, i) => `<div class="${e.failed[i] ? 'bad' : e.run[i] ? 'on' : ''}"><label>${names[i]}</label><b>${e.failed[i] ? '失效' : e.run[i] ? `${Math.round(v)}%` : '停车'}</b><small>${e.thrust[i].toFixed(0)} kN</small></div>`).join('')}</div>`
-      + `<div class="fs-jetfuel"><label>油箱</label><div class="fs-gauge"><i class="${p.fuel < 1200 ? 'bad' : p.fuel < 3000 ? 'mid' : ''}" style="width:${Math.min(100, p.fuel / p.cap * 100).toFixed(0)}%"></i></div><b>${(p.fuel / 1000).toFixed(1)} t</b></div>`;
+    const j = st.sys?.jet || {}, jt = j.tanks || { f: p.fuel / 2, a: p.fuel / 2 }, capT = j.cap_t || p.cap / 2;
+    const tank = (k, name) => {
+      const feeding = (j.feed === 'both' || j.feed === (k === 'f' ? 'fwd' : 'aft')) && j.feed_fault !== k;
+      return `<div class="fs-jetfuel${feeding ? '' : ' off'}" title="${j.feed_fault === k ? '这一箱的供油阀卡死了：油只能靠转输泵调到另一箱' : feeding ? '正在向发动机供油' : '没有供油（供油选择在另一箱）'}"><label>${name}</label><div class="fs-gauge"><i class="${jt[k] < 300 ? 'bad' : jt[k] < 1200 ? 'mid' : ''}" style="width:${Math.min(100, jt[k] / capT * 100).toFixed(0)}%"></i></div><b>${(jt[k] / 1000).toFixed(2)} t${j.feed_fault === k ? ' ✕' : feeding ? ' ▸' : ''}</b></div>`;
+    };
+    const html2 = `<h4>发动机燃油 <span class="dim">${p.glide ? '已转入滑翔' : st.atc?.hold != null ? '盘旋等待' : JET_PHASE[p.phase] || p.phase}</span><em title="现在每小时烧 ${Math.round(flow)} kg">${left}</em></h4>`
+      + `<div class="fs-engcells">${e.n.map((v, i) => `<button data-eng="${i}" class="${e.fire?.[i] ? 'fire' : e.failed[i] ? 'bad' : e.run[i] ? 'on' : 'out'}" title="Shift+${i + 1}：${e.failed[i] ? '已损坏' : e.run[i] ? '关车' : '重新点火（170 kt 以上）'}"><label>${i + 1} ${ENG[i]}</label><b>${e.fire?.[i] ? '起火' : e.failed[i] ? '失效' : e.run[i] ? `${Math.round(v)}%` : '熄火'}</b><small>${e.thrust[i].toFixed(0)} kN</small></button>`).join('')}</div>`
+      + tank('f', '前油箱') + tank('a', '后油箱')
+      + `<div class="fs-valves fs-fuelv"><span class="fs-seg" title="/：供油选择。两箱一起烧重心不动；只烧一箱重心会移动">${[['both', '两箱'], ['fwd', '前箱'], ['aft', '后箱']].map(([id, n]) => `<button data-feed="${id}" class="${j.feed === id ? 'on' : ''}">${n}</button>`).join('')}</span>`
+      + `<button data-xfer="-1" class="${j.xfer === -1 ? 'on' : ''}" title=";：把后油箱的油抽到前油箱（重心前移）">◀ 调前 <kbd>;</kbd></button><button data-xfer="1" class="${j.xfer === 1 ? 'on' : ''}" title="'：把前油箱的油抽到后油箱（重心后移）">调后 ▶ <kbd>'</kbd></button></div>`;
     if (this._jetSysHtml !== html2) { this._jetSysHtml = html2; this.root.querySelector('#fs-jetsys').innerHTML = html2; }
   }
   /** the cue line while the engines fly the vehicle: take-off, climb, cruise, the cut */
@@ -1196,9 +1338,11 @@ export class FlightSim {
     const p = st.pw, k = (s) => `<kbd>${s}</kbd>`, a = st.air || {}, gear = st.gear || {}, fd = st.fd || {}, ax = st.axis || {};
     const tg = p.tel?.target || {}, ph = p.phase, vr = p.tel?.vr ?? 185;
     if (p.rto) return `<span class="hot">已中止起飞</span>${p.rto_why ? `（${this.hooks.zh('take-off rejected: ' + p.rto_why).replace(/^中止起飞：/, '')}）` : ''} — 按 ${k('R')} 重新开始`;
-    if (ph === 'RTO') return `<span class="hot">中止起飞</span>：油门收到慢车，按住刹车 ${k('B')}`;
+    if (ph === 'RTO') return `<span class="hot">中止起飞</span>：按住 ${k('↓')} 把油门收到慢车，按住刹车 ${k('B')}`;
     const lhOut = p.lh?.leg === 1 ? `飞向出境点（还有 ${Math.max(0, (p.tel?.dist_gate ?? 0) / 1000).toFixed(0)} km），出境后跨洋巡航飞往${p.lh.to_zh}` : null;
-    const goal = tg.alt == null ? '保持抬头姿态，继续爬升'
+    const hold = st.atc?.hold;
+    const goal = hold != null ? `塔台要求等待：在入口点盘旋，保持 ${tg.alt} m、${tg.keas} kt（还剩 ${Math.floor(hold / 60)}:${String(Math.floor(hold % 60)).padStart(2, '0')}）`
+      : tg.alt == null ? '保持抬头姿态，继续爬升'
       : lhOut && ph === 'ENROUTE' ? `爬升到 ${tg.alt} m、航向 ${String(tg.hdg ?? 0).padStart(3, '0')}°，${lhOut}`
       : ph === 'ORBIT' ? `在入口点盘旋爬升到 ${tg.alt} m`
       : ph === 'INBOUND' ? `沿跑道延长线进场，保持 ${tg.alt} m、${tg.keas} kt — 到关车点会提示`
@@ -1211,7 +1355,7 @@ export class FlightSim {
     const thrMan = ax.thr !== 'AUTO';
     if (st.status === 'TAKEOFF' && gear.wow?.some(Boolean)) {
       const keas = a.keas ?? 0;
-      if (thrMan && (p.lever ?? 0) < 0.9) return `<span class="hot">加油门到起飞推力</span>：${k('Shift')}+${k('=')}（或按住 ${k('=')}）`;
+      if (thrMan && (p.lever ?? 0) < 0.9) return `<span class="hot">加油门到起飞推力</span>：按住 ${k('↑')}（或 ${k('Shift')}+${k('=')}）`;
       if (p.park) return '发动机加速中 — 推力到了刹车会自动松开';
       if (keas < vr - 3) return `起飞滑跑：用 ${k('Q')} / ${k('E')} 保持中线，${vr} kt 抬轮（现在 ${Math.round(keas)} kt）`;
       if (gear.wow[0]) return `<span class="hot">抬轮：带杆 ${k('S')}</span> — 机头抬起要到 220 kt 左右，别松杆`;
@@ -1219,7 +1363,7 @@ export class FlightSim {
     }
     const out = [];
     if (gear.down_cmd && (a.vs ?? 0) > 2 && (a.agl_gear ?? 0) > 15) out.push(`<span class="hot">收起落架 ${k('G')}</span>`);
-    if (thrMan && isFinite(fd.throttle)) { const d = fd.throttle - (p.lever ?? 0); if (d > 0.08) out.push(`加油门 ${k('=')}`); else if (d < -0.08) out.push(`收油门 ${k('-')}`); }
+    if (thrMan && isFinite(fd.throttle)) { const d = fd.throttle - (p.lever ?? 0); if (d > 0.08) out.push(`加油门 ${k('↑')}`); else if (d < -0.08) out.push(`收油门 ${k('↓')}`); }
     const cmd = st.cmd || {};
     const dB = wrap180(fd.bank - (cmd.bank ?? 0)), dA = fd.alpha - (cmd.alpha ?? fd.alpha);
     // (path law: the stick the director asks for against the one held; a protection at work says so instead)
@@ -1296,7 +1440,7 @@ export class FlightSim {
 
   // ------------------------------------------------------------------ incidents: impact flash, thump, windshield crack
   _clearIncidents() {
-    this._incLast = -1; this._crackSeed = null;
+    this._incLast = -1; this._crackSeed = null; this._wxN = 0; this._atc = []; this._atcKey = ''; this._whyT = 0; this._engArm = null;
     this.el.crack.classList.remove('on');
     this.el.impact.className = '';
   }
@@ -1307,18 +1451,39 @@ export class FlightSim {
     for (const e of c.log) {
       if (e.t <= this._incLast) continue;
       this._incLast = e.t;
-      if (e.id === 'bird' || e.id === 'lightning') {
-        const el = this.el.impact, kind = e.id === 'bird' ? 'bird' : 'light';
+      if (e.id === 'bird' || e.id === 'lightning' || e.id === 'burn') {
+        const el = this.el.impact, kind = e.id === 'bird' ? 'bird' : e.id === 'burn' ? 'fire' : 'light';
         el.className = ''; void el.offsetWidth; el.className = kind;        // restart the flash animation
         if (!st.paused) this.audio.thump(e.id === 'bird');
       }
     }
+    this._tower(st);
     const seed = c.windshield && c.crack ? c.crack : null;
     if (seed !== this._crackSeed) {
       this._crackSeed = seed;
       if (seed === null) this.el.crack.classList.remove('on');
       else { this._drawCrack(seed); this.el.crack.classList.add('on'); }
     }
+  }
+  /** the tower (st.atc): its messages for the displays, and the weather it announced - the clouds, the rain and
+   *  the wind sliders follow in two steps while the simulator's wind builds up (sim/incidents.py WX_RAMP) */
+  _tower(st) {
+    const a = st.atc; if (!a || st.episode === this._wxEp) return;
+    const key = (a.log || []).map((e) => e.t).join(',');
+    if (key !== this._atcKey) { this._atcKey = key; this._atc = (a.log || []).map((e) => ({ t: e.t, code: e.code, text: this.hooks.zh(e.text).replace(/^塔台：/, '') })); }
+    const wx = a.wx;
+    if (!wx || wx.n === this._wxN || st._replay) return;
+    this._wxN = wx.n;
+    if (st.t - wx.t > 20) return;                           // (joined late: the page keeps the weather it has)
+    if (!this._envSaved) this._envSaved = this.hooks.envGet?.() || null;
+    const storm = wx.kind === 'storm';
+    this.hooks.applyEnv({ preset: 'broken', wind: Math.round(wx.wind), winddir: wx.dir, turb: wx.turb, ramp: wx.ramp });
+    clearTimeout(this._wxT);
+    this._wxT = setTimeout(() => {
+      if (!this.active || this._wxN !== wx.n) return;
+      this.hooks.applyEnv(storm ? { preset: 'storm', wind: Math.round(wx.wind), winddir: wx.dir, turb: wx.turb, auto: true, ramp: 25 }
+        : { preset: 'overcast', cbase: 500, rain: 0.6, wind: Math.round(wx.wind), winddir: wx.dir, turb: wx.turb, ramp: 25 });
+    }, 15000);
   }
   /** cracked windshield from the impact point: radial cracks (jagged, some branching) joined by ring cracks,
    *  a crushed spot in the middle.  Drawn once per incident from its seed, so it looks the same all flight. */
@@ -1408,10 +1573,50 @@ export class FlightSim {
       const r = this.tankRows[k];
       r.bar.style.width = `${Math.min(100, s.tank[k] / s.cap[k] * 100).toFixed(0)}%`;
       put(r.val, `${Math.round(s.tank[k])} kg`);
+      cls(r.bar, (k === 'fwd' ? s.dump_fwd : s.dump_aft) || (s.xfeed && k !== 'fwd') ? 'flow' : '');
+    }
+    {
+      const r = this.tankRows.payload, pl = s.payload || 0, row = r.bar.closest('[data-t]');
+      if (row._on !== pl > 0) { row._on = pl > 0; row.style.display = pl > 0 ? '' : 'none'; }
+      if (pl > 0) { r.bar.style.width = `${Math.min(100, pl / 12000 * 100).toFixed(0)}%`; put(r.val, `${(pl / 1000).toFixed(1)} t`); }
     }
     put(this.el.mass, `全机 ${(s.mass / 1000).toFixed(1)} t`);
+    // landing weight against its limit (bar: 96 .. 112 t)
+    const ml = s.mass_ldg ?? s.mass, mm = s.mass_max ?? 104000, wb = this.el.wbar, f = (m) => clamp((m - 96000) / 16000, 0, 1) * 100;
+    wb.querySelector('i').style.width = `${f(ml).toFixed(1)}%`;
+    wb.querySelector('s').style.left = `${f(mm).toFixed(1)}%`;
+    put(wb.querySelector('b'), ml > mm ? `着陆重量 ${(ml / 1000).toFixed(1)} t · 超重 ${((ml - mm) / 1000).toFixed(1)} t` : `着陆重量 ${(ml / 1000).toFixed(1)} t · 余量 ${((mm - ml) / 1000).toFixed(1)} t`);
+    cls(wb, `fs-wbar${ml > mm ? ' bad' : ''}`);
+    // the dump valves: free / locked, and how long the open valves still take to bring the CG inside
+    {
+      const c = s.cg, mv = c.moves || {}, agl = st.air?.agl ?? 0, rate = s.rates || {};
+      let t = '', k = '';
+      if (s.dump_ok === false) { t = (st.gear?.down_cmd ? '排放阀已锁：起落架已放下' : `排放阀已锁：低于 ${Math.round(s.dump_floor || 1500)} m`); k = 'bad'; }
+      else {
+        const sink = -(st.air?.vs ?? 0), left = sink > 3 ? (agl - (s.dump_floor || 1500)) / sink : null;
+        const open = [s.dump_fwd && `前舱 −${rate.dump_fwd ?? 30} kg/s`, s.dump_aft && `后舱 −${rate.dump_aft ?? 40} kg/s`, s.xfeed && `交输 ${rate.xfeed ?? 25} kg/s`].filter(Boolean);
+        // seconds until the CG is inside its limits with what is open now
+        let eta = null;
+        const vx = (s.dump_fwd ? mv.dump_fwd?.[0] ?? 0 : 0) + (s.dump_aft ? mv.dump_aft?.[0] ?? 0 : 0), vy = (mv.xfeed?.[1] ?? 0) * (s.xfeed || 0);
+        if (c.x > c.x_lim[1] && vx < 0) eta = (c.x - c.x_lim[1]) / -vx; else if (c.x < c.x_lim[0] && vx > 0) eta = (c.x_lim[0] - c.x) / vx;
+        else if (Math.abs(c.y) > c.y_lim && vy * c.y < 0) eta = (Math.abs(c.y) - c.y_lim) / Math.abs(vy);
+        t = open.length ? `${open.join(' · ')}${eta !== null ? ` · 约 ${Math.ceil(eta)} 秒回到范围` : ''}` : '排放阀可用';
+        if (left !== null && left < 90 && agl > (s.dump_floor || 1500)) { t += ` · ${Math.max(0, Math.round(left))} 秒后到锁阀高度`; k = left < 30 ? 'bad' : 'mid'; }
+        else if (open.length) k = 'on';
+      }
+      put(this.el.dumpst, t); cls(this.el.dumpst, `fs-dumpst ${k}`);
+    }
+    // pitch trim the load asks for: elevons and body flap against their travel
+    if (s.trim) {
+      const tr = s.trim, bfm = Math.min(tr.bodyflap - tr.bf_lim[0], tr.bf_lim[1] - tr.bodyflap), elm = Math.min(tr.elevon - tr.el_lim[0], tr.el_lim[1] - tr.elevon);
+      const d = (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}°`;
+      const h = `<label>配平</label><span>升降副翼 <b>${d(tr.elevon)}</b></span><span class="${bfm < 1.5 ? 'bad' : bfm < 4 ? 'mid' : ''}">体襟翼 <b>${d(tr.bodyflap)}</b>${bfm < 1.5 ? ' 到头' : ''}</span><span class="${elm < 6 ? 'bad' : ''}">余量 <b>${Math.max(0, Math.min(bfm, elm)).toFixed(0)}°</b></span>`;
+      if (this.el.trim._h !== h) { this.el.trim._h = h; this.el.trim.innerHTML = h; }
+    }
+    this._parts(st);
     const v = this.valves;
-    cls(v.dump_fwd, s.dump_fwd ? 'on' : ''); cls(v.dump_aft, s.dump_aft ? 'on' : '');
+    const lk = s.dump_ok === false ? 'lock' : '';
+    cls(v.dump_fwd, s.dump_fwd ? 'on' : lk); cls(v.dump_aft, s.dump_aft ? 'on' : lk);
     cls(v.xl, s.xfeed === -1 ? 'on' : ''); cls(v.xr, s.xfeed === 1 ? 'on' : '');
     // the real surfaces as they move (elevons: mean of inboard + outboard of each side; + = trailing edge down)
     const sf = st.surf || {}, sr = this.surfReads, deg = (v) => (isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(1)}°` : '—');
@@ -1430,8 +1635,183 @@ export class FlightSim {
     g.strokeStyle = c.state === 'ok' ? 'rgba(108,240,160,0.8)' : '#ff6b5a'; g.lineWidth = 1.5;
     g.strokeRect(X(-c.y_lim), Y(c.x_lim[1]), X(c.y_lim) - X(-c.y_lim), Y(c.x_lim[0]) - Y(c.x_lim[1]));
     const px = Math.max(5, Math.min(W - 5, X(c.y))), py = Math.max(5, Math.min(W - 5, Y(c.x)));
+    // where the open valves are taking it: an arrow 20 s long
+    {
+      const mv = c.moves || {};
+      let vx = (s.dump_fwd ? mv.dump_fwd?.[0] ?? 0 : 0) + (s.dump_aft ? mv.dump_aft?.[0] ?? 0 : 0) + (s.jet ? (mv.xfer?.[0] ?? 0) * (s.jet.xfer || 0) : 0);
+      const vy = (mv.xfeed?.[1] ?? 0) * (s.xfeed || 0);
+      if (vx || vy) {
+        // (20 s of movement, drawn at least 14 px long so the direction always reads)
+        let dx = X(c.y + vy * 20) - X(c.y), dy = Y(c.x + vx * 20) - Y(c.x);
+        const dl = Math.hypot(dx, dy) || 1, ml = Math.max(dl, 14);
+        dx *= ml / dl; dy *= ml / dl;
+        const ex = Math.max(4, Math.min(W - 4, px + dx)), ey = Math.max(4, Math.min(W - 4, py + dy));
+        g.strokeStyle = '#ffb547'; g.lineWidth = 1.8; g.beginPath(); g.moveTo(px, py); g.lineTo(ex, ey); g.stroke();
+        const an = Math.atan2(ey - py, ex - px);
+        g.fillStyle = '#ffb547'; g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex - 6 * Math.cos(an - 0.5), ey - 6 * Math.sin(an - 0.5)); g.lineTo(ex - 6 * Math.cos(an + 0.5), ey - 6 * Math.sin(an + 0.5)); g.closePath(); g.fill();
+      }
+    }
     g.fillStyle = c.state === 'ok' ? '#6cf0a0' : '#ff6b5a'; g.beginPath(); g.arc(px, py, 4.5, 0, Math.PI * 2); g.fill();
     g.fillStyle = 'rgba(160,190,220,0.6)'; g.font = '500 9px sans-serif'; g.textAlign = 'center'; g.fillText('机头', W / 2, 10);
+  }
+
+  /** the airframe part by part (st.inc.parts): a plan view coloured by health, burning parts flicker; the list
+   *  names what is damaged and what it has cost */
+  _parts(st) {
+    const inc = st.inc, P = inc?.parts; if (!P) return;
+    const fires = new Set(inc.fires || []), key = Object.values(P).map((v) => Math.round(v)).join(',') + '|' + [...fires].join(',');
+    const blink = fires.size ? Math.floor(performance.now() / 180) % 2 : 0;
+    if (key === this._partsKey && blink === this._partsBlink) return;
+    this._partsKey = key; this._partsBlink = blink;
+    const g = this.el.parts.getContext('2d'), k = this.fdDpr, W = 84, H = 112;
+    g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
+    const col = (id) => (fires.has(id) && blink ? '#ff9a2e' : P[id] <= 0 ? '#3a3f46' : P[id] < 40 ? '#ff5a46' : P[id] < 75 ? '#ffcf5a' : 'rgba(108,240,160,0.62)');
+    const poly = (id, pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fillStyle = col(id); g.fill(); g.strokeStyle = 'rgba(8,12,18,0.85)'; g.lineWidth = 1; g.stroke(); };
+    const cx = W / 2;
+    poly('wing_l', [[cx - 7, 44], [cx - 7, 88], [cx - 38, 88], [cx - 34, 76]]);
+    poly('wing_r', [[cx + 7, 44], [cx + 7, 88], [cx + 38, 88], [cx + 34, 76]]);
+    poly('nose', [[cx, 4], [cx + 6, 12], [cx + 7, 30], [cx - 7, 30], [cx - 6, 12]]);
+    poly('fuselage', [[cx - 7, 30], [cx + 7, 30], [cx + 7, 80], [cx - 7, 80]]);
+    poly('aft', [[cx - 9, 80], [cx + 9, 80], [cx + 8, 100], [cx - 8, 100]]);
+    poly('tail', [[cx - 2, 78], [cx + 2, 78], [cx + 2.5, 108], [cx - 2.5, 108]]);
+    for (const [id, x, y] of [['gear_n', cx, 20], ['gear_l', cx - 15, 74], ['gear_r', cx + 15, 74]]) {
+      g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2); g.fillStyle = col(id); g.fill(); g.strokeStyle = 'rgba(8,12,18,0.9)'; g.lineWidth = 1.2; g.stroke();
+    }
+    const [wp, wh] = worstPart(inc);
+    const tx = fires.size ? '起火' : wh >= 99.5 ? '完好' : `${PART[wp]} ${Math.round(wh)}%`;
+    if (this.el.hullT._t !== tx) { this.el.hullT._t = tx; this.el.hullT.textContent = tx; this.el.hullT.className = fires.size || wh < 40 ? 'bad' : wh < 75 ? 'mid' : ''; }
+    const rows = Object.entries(P).filter(([id, v]) => v < 99.5 || fires.has(id)).sort((a, b) => a[1] - b[1]).slice(0, 5)
+      .map(([id, v]) => `<li class="${fires.has(id) || v < 40 ? 'bad' : v < 75 ? 'mid' : ''}"><label>${PART[id]}</label><b>${fires.has(id) ? '起火 ' : ''}${Math.round(v)}%</b></li>`).join('');
+    const bh = st.sys?.brake?.heat ?? 0;
+    const h = (rows || '<li class="ok"><label>各部件完好</label></li>') + (bh > 0.02 ? `<li class="${bh >= 1 ? 'bad' : bh >= 0.8 ? 'mid' : ''}"><label>刹车热量</label><b>${Math.round(bh * 100)}%</b></li>` : '');
+    if (this.el.partList._h !== h) { this.el.partList._h = h; this.el.partList.innerHTML = h; }
+  }
+
+  // ------------------------------------------------------------------ the situation card: what is going on, and why
+  /** [{ level, cause, act }] most important first: what has happened or is acting on the flight right now and what
+   *  that asks of the pilot - the reasons behind the cue line (fires and failures, the tower, the law's
+   *  protections, energy, weather, the load).  Evaluated twice a second. */
+  _why(st, manual) {
+    const now = performance.now();
+    if (now - (this._whyT || 0) < 500 && this._whyList) return this._whyList;
+    this._whyT = now;
+    const out = [], add = (level, cause, act = '') => out.push({ level, cause, act });
+    const a = st.air || {}, g = st.gnc || {}, s = st.sys, inc = st.inc || {}, atc = st.atc || {}, env = st.env || {}, ax = st.axis || {}, p = st.pw;
+    const flying = st.status === 'FLIGHT', ground = !!st.gear?.wow?.some(Boolean) || st.status === 'ROLLOUT';
+    if (st.status === 'CRASHED' || st.status === 'STOPPED') return (this._whyList = out);
+    const rw = this.activeRunway(st), w = rwyWind(st, rw), agl = a.agl_gear ?? a.agl ?? 0;
+    // ---- fire and failures
+    const ef = (p?.eng?.fire || []).map((f, i) => (f ? i + 1 : 0)).filter(Boolean);
+    if (ef.length) add(2, `${ef.join('、')} 号发动机起火：烧着就一直伤后机身，30 秒不管发动机报废`, `按 Shift+${ef[0]} 关掉它，灭火瓶自动喷，几秒后火灭；之后少一台推力`);
+    {
+      const leak = s?.apu?.some((x) => x.leak), burn = (inc.fires || []).filter((f) => !(f === 'aft' && (ef.length || leak)));
+      if (leak && inc.fires?.includes('aft')) add(2, '后机身起火：泄漏的联氨（APU 燃料）被点着了，不管它会烧进机身', `关掉漏油的 APU（${s.apu.map((x, i) => (x.leak ? [8, 9, 0][i] : null)).filter((x) => x !== null).join(' / ')}），断了燃料几秒后火灭；会少一套液压`);
+      if (burn.length) {
+        const names = burn.map((f) => PART[f]).join('、'), gear = burn.some((f) => f.startsWith('gear'));
+        if (ground) add(2, `${names}起火${gear ? '：硬着陆震断了液压管，油喷到高温刹车上' : ''}；每多烧一秒部件就多坏一分，约 25 秒蔓延到相邻部件`, '尽快刹停：放伞、踩刹车，停稳后消防车 8 秒内扑灭');
+        else add(2, `${names}起火，正在蔓延：烧着的部件一直在掉强度`, '尽快落地，动作要柔和；停稳后才有消防车');
+      }
+    }
+    if (p?.eng && !p.glide && flying) {
+      const dead = p.eng.failed.map((f, i) => (f && !p.eng.fire?.[i] ? i : -1)).filter((i) => i >= 0);
+      if (dead.length && p.eng.run.some(Boolean)) {
+        const left = dead.filter((i) => i < 2).length, right = dead.length - left;
+        if (left !== right) add(1, `${dead.map((i) => i + 1).join('、')} 号发动机失效：推力不对称，机头往${left > right ? '左' : '右'}偏；爬升率下降`, `蹬${left > right ? '右' : '左'}舵 ${left > right ? 'E' : 'Q'} 保持航向；爬不到巡航高度就在现有高度飞`);
+      }
+    }
+    if (inc.gear_fault) add(2, '起落架上锁没打开（液压卡滞）', '把手柄收起再放下：按两次 G');
+    // ---- the tower
+    if (atc.hold != null) add(1, `塔台：跑道暂时关闭，在入口点盘旋等待（还剩 ${Math.floor(atc.hold / 60)}:${String(Math.floor(atc.hold % 60)).padStart(2, '0')}）`, `跟着指引盘旋，别进场${p ? `；燃油 ${(p.fuel / 1000).toFixed(1)} t，油不够塔台会先放行` : ''}`);
+    if (st.alt) add(1, `塔台：本场跑道关闭，备降${st.alt.name}（跑道 ${(st.alt.length / 1000).toFixed(1)} km × ${Math.round(st.alt.width)} m）`, '指引已改到那条跑道，跟着飞；它比着陆场短而窄：对准中线，接地后马上放伞、刹车');
+    const last = (code, secs) => { const l = atc.log || []; for (let i = l.length - 1; i >= 0; i--) if (l[i].code === code) return st.t - l[i].t < secs ? l[i] : null; return null; };
+    if (last('rwy', 90)) add(1, `塔台：改用 ${g.rwy || p?.dest || ''} 号跑道${atc.wx && st.t - atc.wx.t < 150 ? '（风向变了，原来那头成了顺风）' : '（原来那头被占用）'}`, '制导已经按新跑道重新规划：跟着新的菱形飞，会多绕一段');
+    if (last('clear', 40)) add(0, '塔台：跑道已开放，可以进场', '跟指引飞向跑道延长线');
+    if (atc.wx && st.t - atc.wx.t < 150) {
+      const x = atc.wx;
+      add(1, `天气转坏：风转到 ${String(x.dir).padStart(3, '0')}° / ${Math.round(x.wind)} m/s${x.kind === 'storm' ? '，雷暴压到机场上空，跑道积水' : '，降雨、云底压低'}`,
+        x.kind === 'storm' ? '颠簸会加剧：速度留余量；湿跑道刹车距离变长、可能滑水，接地后先放伞' : '穿出云底才看得见跑道：跟紧指引；颠簸里小幅修正');
+    }
+    // ---- the control law's protections
+    const prot = manual && st.path?.prot;
+    if (prot === 'ground') add(2, '下沉太快、离地太近：再不改出就来不及了', '近地保护已经接管俯仰在拉起，别推杆');
+    else if (prot === 'speed') add(1, `速度到结构限制（${Math.round(a.keas ?? 0)} kt）`, `超速保护在抬头减速；${ax.sb === 'AUTO' ? '减速板也会自动开' : '开减速板 X 更快'}`);
+    else if (prot === 'alpha') add(1, '迎角到上限：再抬头机翼就要失速', '系统不让再带杆；想少掉高度只能靠速度，别硬拉');
+    else if (prot === 'flare') add(0, '离地很近、速度不富余：现在拉平会飘起来再砸下去', '系统让飞机沿拉平曲线下去，轻带杆配合即可');
+    // ---- energy against the plan, and the wind that explains it
+    if (flying && manual && /TAEM/.test(g.phase || '') && isFinite(g.energy_err)) {
+      const e = g.energy_err;
+      if (e > 600) add(1, `能量偏高 ${Math.round(e)} m${w && w.head < -3 ? `（顺风 ${Math.round(-w.head)} m/s 在推着你）` : ''}：照这样到跑道会又高又快`, ax.sb === 'AUTO' ? '减速板已自动开大，指引会绕大一点消耗能量：跟着菱形飞' : '开减速板 X，按指引绕大一点');
+      else if (e < -600) add(1, `能量偏低 ${Math.round(-e)} m${w && w.head > 5 ? `（顶风 ${Math.round(w.head)} m/s 比计划多吃能量）` : ''}：再这样可能滑不到跑道`, `${(st.surf?.speedbrake ?? 0) > 15 && ax.sb !== 'AUTO' ? '收减速板 Z，' : ''}少压坡度、对准跑道直飞`);
+    }
+    if (flying && g.reachable === false && !/A\/L/.test(g.phase || '') && !p?.eng?.run?.some(Boolean)) add(2, g.energy_high ? '能量太高：离跑道太近，正常进场消耗不完' : '能量不够：按正常航线到不了跑道', g.energy_high ? '开足减速板，跟指引多绕' : '保持最佳滑翔（圆圈对准菱形），不要转弯，直飞跑道');
+    // ---- the air
+    if (flying) {
+      const turb = env.turb ?? 0, storm = env.storm ?? 0;
+      if (turb > 0.28 || storm > 0.3) add(storm > 0.5 ? 1 : 0, `气流颠簸${storm > 0.3 ? '（雷暴云附近）' : ''}：阵风在推飞机，姿态和圆圈会来回晃`, '小幅、柔和地修正，盯住趋势别追着打杆；速度多留一点');
+      const dr = env.draft ?? 0;
+      if (dr < -2.5) add(1, `下沉气流 ${Math.round(-dr)} m/s：飞机被往下压，能量在流失`, '带杆把圆圈拉回菱形，必要时收减速板');
+      else if (dr > 2.5) add(0, `上升气流 ${Math.round(dr)} m/s：飞机被往上托，能量变多`, '推杆保持轨迹，减速板会多开一些');
+      if (w && (agl < 1500 || /A\/L/.test(g.phase || ''))) {
+        if (Math.abs(w.cross) > 4) add(1, `侧风 ${Math.round(Math.abs(w.cross))} m/s 从${w.cross > 0 ? '右' : '左'}边吹来：飞机会被吹向跑道${w.cross > 0 ? '左' : '右'}侧`, `机头稍偏向${w.cross > 0 ? '右' : '左'}（上风）压住航迹，接地前蹬${w.cross > 0 ? '左' : '右'}舵 ${w.cross > 0 ? 'Q' : 'E'} 把机头摆正`);
+        if (w.head < -2.5) add(1, `顺风 ${Math.round(-w.head)} m/s 着陆：地速更快，接地点会靠后、滑跑更长`, '瞄近一点，接地后尽早放伞刹车');
+      }
+    }
+    if (ground && st.status !== 'TAKEOFF') {
+      if (Math.max(...(st.gear?.hydro || [0])) > 0.5) add(1, '跑道积水，轮胎浮在水膜上（滑水）：刹车和转向几乎没用', '别猛踩刹车；靠减速伞和方向舵，速度掉下来轮胎才会重新抓地');
+      if (inc.tyre) add(1, `${inc.tyre === 'left' ? '左' : '右'}主轮爆胎：那一侧阻力大，飞机往${inc.tyre === 'left' ? '左' : '右'}拽`, `蹬${inc.tyre === 'left' ? '右' : '左'}舵 ${inc.tyre === 'left' ? 'E' : 'Q'} 顶住，刹车只剩另一侧`);
+      if (inc.chute_fail) add(1, '减速伞没放出来：少了最大的一份阻力', '全靠刹车：分段踩，留意刹车热量');
+    }
+    // ---- the vehicle: hydraulics, load, damage
+    if (s) {
+      if (s.hyd === 1) add(1, '只剩一套液压：舵面只有不到一半的速度，刹车减半', '所有动作提前、放慢；能重启的 APU 赶紧启动');
+      else if (s.hyd === 2) add(0, '少了一套液压：舵面慢了两成', '动作柔和一点，别来回猛打');
+      const c = s.cg, st0 = c?.state;
+      if (st0 === 'aft') add(2, `重心超后限 ${Math.abs(c.x).toFixed(2)} m${s.payload > 0 ? `（货舱里 ${(s.payload / 1000).toFixed(1)} t 载荷压着后面）` : ''}：飞机俯仰不稳，拉起时容易越拉越猛直到失速`, s.dump_ok ? `排放后舱 K 把重心拉回来${s.payload > 0 ? '；前舱是配重，别排' : ''}` : '排放阀已锁：俯仰动作一定要小，提前、缓慢地拉平');
+      else if (st0 === 'fwd') add(1, `重心超前限 ${Math.abs(c.x).toFixed(2)} m：机头沉，升降副翼已经上偏配平，拉平时不够用，接地会又快又重`, s.dump_ok ? '排放前舱 J（要几十秒，早点开始）' : '排放阀已锁：提前带杆，宁可早拉平');
+      else if (st0 === 'left' || st0 === 'right') add(1, `重心偏${st0 === 'left' ? '左' : '右'}：飞机一直想往${st0 === 'left' ? '左' : '右'}滚，副翼要一直顶着`, `交输：把推进剂调到${st0 === 'left' ? '右舱 .' : '左舱 ,'}`);
+      if (s.heavy && flying && (!p || p.glide)) add(st0 === 'ok' ? 1 : 0, `超过最大着陆重量 ${((s.mass_ldg - s.mass_max) / 1000).toFixed(1)} t：进场和接地更快，刹车要吸收更多能量`, s.dump_ok ? '还能排的话排掉一些（看着重心箭头，别排出范围）' : '接地后先放伞，速度降到 140 kt 以下再用力刹车');
+      if ((s.dump_fwd || s.dump_aft) && s.dump_ok && flying) {
+        const sink = -(a.vs ?? 0), left = sink > 3 ? ((a.agl ?? 0) - (s.dump_floor || 1500)) / sink : null;
+        if (left !== null && left < 45) add(1, `正在排放，${Math.max(0, Math.round(left))} 秒后降到 ${Math.round(s.dump_floor || 1500)} m 阀门就锁死`, '排不完就得带着现在的重心和重量着陆');
+      }
+      if (s.jet?.feed_fault && p && !p.glide) add(1, `${s.jet.feed_fault === 'a' ? '后' : '前'}油箱供油阀卡死：发动机只烧另一箱，重心在慢慢往${s.jet.feed_fault === 'a' ? '后' : '前'}走，那一箱烧完就断油`, `开转输泵把这箱油调过去（${s.jet.feed_fault === 'a' ? ';' : "'"}），供油的那箱别让它见底`);
+      const bh = s.brake?.heat ?? 0;
+      if (ground && bh >= 0.8) add(bh >= 1 ? 2 : 1, `刹车吸收的能量到上限的 ${Math.round(bh * 100)}%${s.heavy ? '（超重着陆）' : ''}：${bh >= 1 ? '已经在衰退，再踩可能烧穿易熔塞' : '再踩会开始衰退'}`, '松开一些，让减速伞和气动阻力多干活');
+    }
+    if (inc.sb_jam && flying) add(1, '减速板驱动受损，只剩一成速度：它跟不上指引的要求', '能量要提前管：靠航迹和坡度调整，别等偏差大了再动');
+    const [wp, wh] = worstPart(inc);
+    if (wp && wh < 55) {
+      const fx = { wing_l: '左侧升降副翼只剩一半速度', wing_r: '右侧升降副翼只剩一半速度', tail: '方向舵和减速板只剩一半速度', aft: '丢了一套液压', nose: '风挡破裂', gear_n: '前轮转向失效', gear_l: '左主轮可能爆胎', gear_r: '右主轮可能爆胎', fuselage: '' }[wp];
+      add(wh < 40 ? 2 : 1, `${PART[wp]}受损，只剩 ${Math.round(wh)}%${fx ? `：${fx}` : ''}`, wp.startsWith('gear') ? '接地一定要轻（下沉率 1 m/s 以内），那条腿再受力会垮' : '别再拉大过载、别超速，这个部件再受力会断');
+    }
+    // ---- nothing wrong: what this part of the flight is about
+    if (out.length < 2 && flying && manual && !p?.eng?.run?.some(Boolean)) {
+      const sub = g.sub || '';
+      if (/FLARE/.test(sub)) add(0, '最后拉平：把下沉率从每秒十几米收到 1 米以内', '轻带杆，别拉飘；主轮接地后松杆让机头落下');
+      else if (/PREFLARE|IGS/.test(sub)) add(0, '拉起改平：陡下滑结束，转入 1.5° 的浅下滑', `跟着菱形带杆${st.gear?.down_cmd ? '' : '；离地 90 m 左右放起落架 G'}`);
+      else if (/A\/L/.test(g.phase || '')) add(0, '外下滑道：机头朝下约 20° 俯冲是正常的，用它保持 290 kt 的进场速度', '把圆圈放在菱形里；速度由减速板管，离地约 500 m 开始拉起');
+      else if (/TAEM/.test(g.phase || '') && Math.abs(st.fd?.bank ?? 0) > 18) add(0, '绕对准锥转弯：一边把多余的高度和速度转掉，一边对正跑道延长线', '跟着菱形保持坡度，转出来就对着跑道了');
+      else if (/TAEM/.test(g.phase || '')) add(0, `飞向对准锥：到跑道还有 ${isFinite(g.range_to_go) ? (g.range_to_go / 1000).toFixed(0) : '—'} km 航程`, '圆圈套住菱形；雷达上的虚线是还滑得到的范围');
+    }
+    out.sort((x, y) => y.level - x.level);
+    return (this._whyList = out.slice(0, 3));
+  }
+  _showWhy(list) {
+    const key = list.map((x) => x.level + x.cause + x.act).join('|');
+    if (key === this._whyKey) return;
+    this._whyKey = key;
+    this.el.whyList.innerHTML = list.map((x) => `<li class="l${x.level}"><b>${x.cause}</b>${x.act ? `<span>${x.act}</span>` : ''}</li>`).join('');
+    this.el.why.className = `glass${list.length ? ' on' : ''}${list[0]?.level === 2 ? ' warn' : list[0]?.level === 1 ? ' caution' : ''}`;
+    // the toasts line up under the card
+    document.body.style.setProperty('--why-h', list.length ? `${this.el.why.offsetHeight + 8}px` : '0px');
+  }
+  /** the runway the flight lands on: the site's own, or the one the tower diverted it to (st.alt) - shaped like
+   *  world.runway for the map, the markers and the displays */
+  activeRunway(st) {
+    const a = st?.alt;
+    if (!a) return this.world?.runway || null;
+    if (this._altRw?.id !== a.id) this._altRw = { id: a.id, name: a.name, center_en: a.center, heading_deg: a.heading, length: a.length, width: a.width, elevation: a.elev, ends: a.ends, overrun: 150, shoulder: 7.5 };
+    return this._altRw;
   }
 
   /** radio-altitude call-outs on the way down (voice, when there is nothing more urgent to say) */
@@ -1474,8 +1854,9 @@ export class FlightSim {
     const show = (el, on) => { if (el._on !== on) { el._on = on; el.style.display = on ? '' : 'none'; } };
     show(c.gear, !onGnd); show(c.chute, onGnd); show(c.brake, onGnd);
     // airframe health: a chip with a thin bar, amber below 70 %, red below 40 %
-    const hull = st.inc ? st.inc.hull : 100, hc = `fs-hull${hull < 40 ? ' bad' : hull < 70 ? ' mid' : ''}`;
-    const ht = `机体 ${Math.round(hull)}%`;
+    const [wpart, hull] = st.inc ? worstPart(st.inc) : [null, 100], burning = !!st.inc?.fires?.length;
+    const hc = `fs-hull${hull < 40 || burning ? ' bad' : hull < 70 ? ' mid' : ''}`;
+    const ht = burning ? `起火 · ${PART[st.inc.fires[0]] || ''}` : wpart && hull < 99.5 ? `${PART[wpart]} ${Math.round(hull)}%` : '机体 100%';
     if (c.hull._t !== ht) { c.hull._t = ht; c.hull.querySelector('em').textContent = ht; c.hull.querySelector('s').style.transform = `scaleX(${Math.max(0, hull) / 100})`; }
     if (c.hull._c !== hc) { c.hull._c = hc; c.hull.className = hc; }
     const gp = gear.pos ?? 0, gf = st.inc?.gear_fault;
@@ -1530,7 +1911,7 @@ export class FlightSim {
     if (onGnd) {
       const gs = a.gs ?? 0, out = [];
       if (!gear.wow[0]) out.push('松杆，让机头落下');
-      if (fd.chute && !(st.chute > 0.005) && !st.chute_jettisoned && gs > 32) out.push(`放减速伞 ${k('C')}`);
+      if (fd.chute && !(st.chute > 0.005) && !st.chute_jettisoned && gs > 32 && !inc.chute_fail) out.push(`放减速伞 ${k('C')}`);
       if (fd.brakes > 0 && !(st.brakes > 0.05)) out.push(`按住刹车 ${k('B')}`);
       const cross = st.rwy?.cross ?? 0;
       if (Math.abs(cross) > 6 || Math.abs(fd.steer) > 2) out.push(`保持中线 ${k(fd.steer < 0 ? 'Q' : 'E')}`);
@@ -1595,10 +1976,11 @@ export class FlightSim {
   reach(st) {
     const r = st?.reach;
     if (!this.active || !r || st.status !== 'FLIGHT' || st._replay) return null;
-    const d = Math.hypot(st.pos[0], st.pos[1]);
+    const c = this.activeRunway(st)?.center_en || [0, 0];
+    const d = Math.hypot(st.pos[0] - c[0], st.pos[1] - c[1]);
     const thr = st.rwy?.dist_thr?.[st.gnc?.rwy] ?? d;
     // (toward the runway, at the distance of its threshold; track clockwise from north)
-    const brg = Math.atan2(-st.pos[0], -st.pos[1]) - (st.air?.track ?? 0) * D2R;
+    const brg = Math.atan2(c[0] - st.pos[0], c[1] - st.pos[1]) - (st.air?.track ?? 0) * D2R;
     const fin = /PREFLARE|IGS|FLARE/.test(st.gnc?.sub || '') || ((st.air?.agl ?? 0) < 600 && thr < 4000);
     return { r: r.r, turn: r.turn, ok: fin || reachHas(r, thr * Math.cos(brg), thr * Math.sin(brg)) };
   }
@@ -1611,7 +1993,7 @@ export class FlightSim {
   navMarks(st) {
     if (!this.active || !st || !this.world?.runway) return null;
     if (st.status !== 'FLIGHT' && st.status !== 'TAKEOFF') return null;
-    const rw = this.world.runway, d = Math.hypot(st.pos[0], st.pos[1]);
+    const rw = this.activeRunway(st), rc = rw.center_en || [0, 0], d = Math.hypot(st.pos[0] - rc[0], st.pos[1] - rc[1]);
     const end = st.gnc?.rwy || st.pw?.dest || '';
     const out = [];
     const tel = st.pw && !st.pw.glide ? st.pw.tel : null;
@@ -1623,10 +2005,12 @@ export class FlightSim {
     const wp = tel && (tel.wp || (tel.phase === 'ENROUTE' || tel.phase === 'CLIMB' || tel.phase === 'ORBIT' ? tel.gate : null));
     if (wp) {
       const gate = tel.gate && Math.hypot(wp[0] - tel.gate[0], wp[1] - tel.gate[1]) < 50;
-      out.push({ e: wp[0], n: wp[1], h: tel.target?.alt ?? st.pos[2], name: tel.phase === 'ORBIT' ? '入口点 · 盘旋爬升' : gate ? '入口点' : '转弯点', next: true });
+      out.push({ e: wp[0], n: wp[1], h: tel.target?.alt ?? st.pos[2], name: st.atc?.hold != null ? '入口点 · 盘旋等待' : tel.phase === 'ORBIT' ? '入口点 · 盘旋爬升' : gate ? '入口点' : '转弯点', next: true });
     }
     if (d > 3000 || (st.air?.agl ?? 0) > 600) {
-      out.push({ e: 0, n: 0, h: rw.elevation || 0, name: `${this.site.short_zh || this.site.name_zh || '目的地'}${end ? ` ${end} 号跑道` : ''}`, next: !wp });
+      // (at the threshold of the end in use, so the label reads the same distance as the displays)
+      const hd = rw.heading_deg * D2R, sg = String(end) === String(rw.ends?.[1]) ? -1 : String(end) === String(rw.ends?.[0]) ? 1 : 0;
+      out.push({ e: rc[0] + Math.sin(hd) * rw.length / 2 * sg, n: rc[1] + Math.cos(hd) * rw.length / 2 * sg, h: rw.elevation || 0, name: `${st.alt ? `备降 · ${st.alt.name}` : this.site.short_zh || this.site.name_zh || '目的地'}${end ? ` ${end} 号跑道` : ''}`, next: !wp });
     }
     return out.length ? out : null;
   }
@@ -1774,14 +2158,22 @@ export class FlightSim {
     if (td) notes.push(`接地姿态：俯仰 ${td.pitch.toFixed(1)}°，坡度 ${Math.abs(td.bank).toFixed(1)}°`);
     if (td && td.cg && td.cg !== 'ok') notes.push(`<span class="bad">接地时重心超限（偏${{ fwd: '前', aft: '后', left: '左', right: '右' }[td.cg]}）</span>`);
     if (td && td.hyd < 3) notes.push(`<span class="bad">接地时只剩 ${td.hyd} 套液压</span>`);
-    if (td && td.mass) notes.push(`着陆重量 ${(td.mass / 1000).toFixed(1)} t`);
+    if (td && td.mass) notes.push(td.heavy ? `<span class="bad">超重着陆：${(td.mass / 1000).toFixed(1)} t（最大着陆重量 104 t）</span>` : `着陆重量 ${(td.mass / 1000).toFixed(1)} t`);
+    if (L.alt) notes.push(`<span class="ok">备降成功：${L.alt.name}</span>`);
+    if (td && td.closed) notes.push(`<span class="bad">无视塔台指令，在关闭的跑道上着陆：扣 ${s.violation || 25} 分</span>`);
+    if (stop && stop.brake > 0.6) notes.push(`<span class="${stop.brake >= 1 ? 'bad' : ''}">刹车吸收的能量：上限的 ${Math.round(stop.brake * 100)}%${stop.brake >= 1.45 ? '，易熔塞熔化，主轮泄气' : stop.brake >= 1 ? '，已衰退' : ''}</span>`);
     // airframe health and the incidents of this flight (notes only: they do not change the score)
-    if (L.hull !== null && L.hull !== undefined) {
+    if (L.parts) {
+      const hurt = Object.entries(L.parts).filter(([, v]) => v < 99.5).sort((x, y) => x[1] - y[1]);
+      notes.push(hurt.length ? `<span class="${hurt[0][1] < 40 ? 'bad' : ''}">机体受损：${hurt.map(([id, v]) => `${PART[id]} ${Math.round(v)}%`).join('、')}</span>` : '机体各部件完好');
+      if (L.fires && L.fires.length) notes.push(`<span class="bad">起火：${L.fires.map((id) => PART[id] || id).join('、')}</span>`);
+    } else if (L.hull !== null && L.hull !== undefined) {
       const h = Math.round(L.hull);
       notes.push(h >= 100 ? '机体完好 100%' : `<span class="${h < 40 ? 'bad' : ''}">机体健康 ${h}%</span>`);
     }
     if (L.incidents && L.incidents.length) {
-      const name = { bird: '鸟撞', lightning: '雷击', apu_fail: 'APU 故障', fuel_leak: '燃料泄漏', gear_fault: '起落架卡住', tyre: '爆胎', engine_fail: '发动机失效', ingest: '发动机吸鸟' };
+      const name = { bird: '鸟撞', lightning: '雷击', apu_fail: 'APU 故障', fuel_leak: '燃料泄漏', gear_fault: '起落架卡住', tyre: '爆胎', engine_fail: '发动机失效', ingest: '发动机吸鸟',
+        sb_jam: '减速板故障', chute: '减速伞失效', wx: '天气转坏', rwy: '换跑道', closed: '跑道关闭', hold: '盘旋等待', fire: '发动机起火', flameout: '发动机熄火', feed: '供油阀故障', burn: '起火' };
       const counts = {};
       for (const id of L.incidents) counts[id] = (counts[id] || 0) + 1;
       const list = Object.entries(counts).map(([id, n]) => (name[id] || id) + (n > 1 ? ` ×${n}` : '')).join('、');

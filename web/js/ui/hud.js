@@ -5,7 +5,7 @@ import { satelliteMap } from './satmap.js';
 import { enuToThree } from '../core/frames.js';
 
 const D2R = Math.PI / 180;
-const _v = new THREE.Vector3(), _p = new THREE.Vector3();
+const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _p = new THREE.Vector3();
 // radar scope: the ranges it steps through by itself [m]; temporaries of drawNavMarks
 const RADAR_RANGES = [5000, 10000, 20000, 40000, 80000, 160000];
 const _nv = new THREE.Vector3(), _np = new THREE.Vector3(), _nq = new THREE.Quaternion();
@@ -133,7 +133,7 @@ export class Hud {
   // outline, flare triangles, normal acceleration, commanded speedbrake, guidance mode.  The display
   // is collimated: symbols are placed by angle in the vehicle frame (or the world frame for the
   // conformal ones) and clipped to the combiner glass.
-  drawOrbiterHud(camera, s, clip) {
+  drawOrbiterHud(camera, s, clip, game = false) {
     const ctx = this.ctx, W = this.cv.width, H = this.cv.height, k = this.dpr || 1;
     if (!clip || !s || !s.bodyQuat) return;
     const q = s.bodyQuat, a = s.air || {}, g = s.gnc || {};
@@ -204,7 +204,7 @@ export class Hud {
       font(0.5); ctx.textAlign = 'right'; ctx.fillText(String(Math.abs(p)), L[0] - 0.2 * ppd, L[1] + 0.18 * ppd);
     }
     // ---- runway outline (conformal)
-    const rw = this.world && this.world.runway;
+    const rw = s.rwNow || (this.world && this.world.runway);
     if (rw) {
       const h = rw.heading_deg * D2R, u = [Math.sin(h), Math.cos(h)], v = [u[1], -u[0]], c = rw.center_en || [0, 0];
       const L2 = rw.length / 2, W2 = rw.width / 2, el = rw.elevation || 0;
@@ -217,6 +217,8 @@ export class Hud {
     ctx.moveTo(c0[0] - 0.9 * ppd, c0[1]); ctx.lineTo(c0[0] - 0.35 * ppd, c0[1]); ctx.lineTo(c0[0] - 0.18 * ppd, c0[1] + 0.25 * ppd);
     ctx.lineTo(c0[0], c0[1]); ctx.lineTo(c0[0] + 0.18 * ppd, c0[1] + 0.25 * ppd); ctx.lineTo(c0[0] + 0.35 * ppd, c0[1]); ctx.lineTo(c0[0] + 0.9 * ppd, c0[1]);
     ctx.stroke();
+    // (game mode: the windshield HUD carries the velocity vector, the director and the air data, large - drawDeckHud)
+    if (game) { ctx.restore(); return; }
     // ---- velocity vector (removed after main gear touchdown) and guidance diamond
     const onGnd = !!s.gear?.wow?.some((w) => w);
     const vv = s.vel3 && s.vel3.lengthSq() > 1 ? proj(s.vel3.clone().normalize()) : null;
@@ -298,7 +300,13 @@ export class Hud {
   drawHud(camera, state, visible, cockpit = false, clip = null) {
     const ctx = this.ctx, W = this.cv.width, H = this.cv.height, k = this.dpr || 1;
     ctx.clearRect(0, 0, W, H);
-    if (cockpit) { this.drawOrbiterHud(camera, state, clip); if (state?.navMarks) this.drawNavMarks(camera, state.navMarks); return; }
+    if (cockpit) {
+      const game = !!state?.game;
+      this.drawOrbiterHud(camera, state, clip, game);
+      if (state?.navMarks) this.drawNavMarks(camera, state.navMarks);
+      if (game) this.drawDeckHud(camera, state);
+      return;
+    }
     if (state?.navMarks) this.drawNavMarks(camera, state.navMarks);
     if (!visible || !state) return;
     const proj = (dir) => {
@@ -405,6 +413,236 @@ export class Hud {
     if (state.gear && state.gear.pos > 0.95) ctx.fillText('GEAR DN', W / 2 - 28 * k, H * 0.86);
     if (state.surf && state.surf.speedbrake > 1) ctx.fillText(`SB ${fmt(state.surf.speedbrake)}%`.replace('%', '°'), W / 2 - 28 * k, H * 0.89);
     ctx.shadowBlur = 0;
+  }
+
+  // ------------------------------------------------------------------ windshield HUD (game mode, flight deck)
+  /** Large flight data on the windshield for flying from the flight deck in the game mode, readable without the
+   *  flight panel: speed with gear and speedbrake on the left, height, vertical speed, distance to the runway and
+   *  heading on the right, both beside the middle of the view; the active warnings and the "what next" line (and
+   *  a fresh tower message) along the top; the flight-path circle and the director diamond in the view itself,
+   *  unclipped.  The middle (runway, guidance) and the top-right corner (the situation card of ui/flightsim.js,
+   *  #fs-why) stay free.  s.deck: flightsim.deck ({ cue, warn[], atc[] }); s.lip: screen point of the glareshield
+   *  lip (world/cockpit.js lipPoint), where the outside view ends. */
+  drawDeckHud(camera, s) {
+    const ctx = this.ctx, W = this.cv.width, H = this.cv.height, k = this.dpr || 1;
+    if (!s) return;
+    const u = k * Math.min(1.3, Math.max(0.74, H / k / 900));          // layout unit: CSS px, grows with the window
+    const a = s.air || {}, deck = s.deck || {}, gear = s.gear || {}, g = s.gnc || {}, w = s.warn || {};
+    const onGnd = !!gear.wow?.some(Boolean);
+    const now = performance.now();
+    // ---- flight-path marker and the director (as the outside HUD, a size up: it is the thing flown)
+    const proj = (dir) => {
+      _p.copy(camera.position).addScaledVector(dir, 1000).project(camera);
+      if (_p.z > 1) return null;
+      return [(_p.x * 0.5 + 0.5) * W, (1 - (_p.y * 0.5 + 0.5)) * H];
+    };
+    const GRN = 'rgba(130,255,165,0.97)', AMB = 'rgba(255,196,84,1)';
+    ctx.save();
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.setLineDash([]);
+    const fpm = s.vel3 && s.vel3.lengthSq() > 1 && !onGnd ? proj(_v.copy(s.vel3).normalize()) : null;
+    if (fpm) {
+      const r = 8.5 * u;
+      ctx.strokeStyle = GRN; ctx.lineWidth = 2.2 * u; ctx.shadowColor = 'rgba(0,40,10,0.9)'; ctx.shadowBlur = 4 * u;
+      ctx.beginPath(); ctx.arc(fpm[0], fpm[1], r, 0, Math.PI * 2);
+      ctx.moveTo(fpm[0] - r, fpm[1]); ctx.lineTo(fpm[0] - 25 * u, fpm[1]);
+      ctx.moveTo(fpm[0] + r, fpm[1]); ctx.lineTo(fpm[0] + 25 * u, fpm[1]);
+      ctx.moveTo(fpm[0], fpm[1] - r); ctx.lineTo(fpm[0], fpm[1] - 17 * u);
+      ctx.stroke();
+      const cue = s.fdCue;
+      if (cue) {
+        const gd = [fpm[0] + cue.x * 100 * u, fpm[1] - cue.y * 78 * u], on = Math.abs(cue.x) < 0.1 && Math.abs(cue.y) < 0.13, rd = 16 * u;
+        ctx.strokeStyle = on ? GRN : AMB; ctx.lineWidth = 2.8 * u;
+        ctx.beginPath(); ctx.moveTo(gd[0], gd[1] - rd); ctx.lineTo(gd[0] + rd, gd[1]); ctx.lineTo(gd[0], gd[1] + rd); ctx.lineTo(gd[0] - rd, gd[1]); ctx.closePath(); ctx.stroke();
+        const dx = gd[0] - fpm[0], dy = gd[1] - fpm[1], d = Math.hypot(dx, dy);
+        if (!on && d > 28 * u) {
+          ctx.lineWidth = 1.4 * u; ctx.setLineDash([4 * u, 4 * u]);
+          ctx.beginPath(); ctx.moveTo(fpm[0] + dx / d * 11 * u, fpm[1] + dy / d * 11 * u); ctx.lineTo(gd[0] - dx / d * rd, gd[1] - dy / d * rd); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+    ctx.shadowBlur = 0;
+    // the data panels belong to the forward view: looking out of a side window or down at the panel they fade out
+    if (s.bodyQuat) {
+      const ang = Math.acos(THREE.MathUtils.clamp(camera.getWorldDirection(_v).dot(_v2.set(1, 0, 0).applyQuaternion(s.bodyQuat)), -1, 1)) / D2R;
+      ctx.globalAlpha = 1 - THREE.MathUtils.smoothstep(ang, 26, 40);
+      if (ctx.globalAlpha < 0.02) { ctx.restore(); return; }
+    }
+
+    // ---- values: sampled and held at 5 Hz (readable, not flickering with the turbulence)
+    const Hd = this._deckH || (this._deckH = { t: -1e9 });
+    if (now - Hd.t > 200) {
+      Hd.t = now;
+      const dt = s.rwy?.dist_thr || {}, dv = Object.values(dt).filter(isFinite);
+      Hd.keas = s.inc?.airdata_bad ? NaN : a.keas;
+      Hd.gsKt = isFinite(a.gs) ? a.gs * 1.943844 : NaN;
+      Hd.mach = a.mach;
+      Hd.h = a.agl_gear ?? a.agl;
+      Hd.vs = a.vs;
+      Hd.thr = dt[g.rwy] ?? (dv.length ? Math.min(...dv) : (s.pos ? Math.hypot(s.pos[0], s.pos[1]) : NaN));
+      Hd.hdg = a.psi ?? a.track; Hd.trk = a.track;
+    }
+    const warn = Array.isArray(deck.warn) ? deck.warn : [];
+    const lvlOf = (id) => warn.find((x) => x.id === id)?.level || 0;
+    const COL = { txt: 'rgba(150,255,180,1)', lab: 'rgba(175,235,195,0.82)', amb: '#ffc24a', red: '#ff5a4a', wht: '#f2f6f8', cyan: '#7fe3ff' };
+    const CJK = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
+    const NUM = '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", sans-serif';
+    const font = (px, wt = 600, f = CJK) => { ctx.font = `${wt} ${px.toFixed(1)}px ${f}`; };
+    const text = (str, x, y, col, align = 'left') => { ctx.textAlign = align; ctx.fillStyle = col; ctx.fillText(str, x, y); };
+    const panel = (x, y, bw, bh, edge = 'rgba(140,255,175,0.30)') => {
+      ctx.fillStyle = 'rgba(3,10,8,0.50)'; ctx.beginPath(); ctx.roundRect(x, y, bw, bh, 7 * u); ctx.fill();
+      ctx.strokeStyle = edge; ctx.lineWidth = 1 * u; ctx.stroke();
+    };
+    ctx.textBaseline = 'alphabetic';
+    // where the outside view ends (glareshield) and the card in the top-right corner (CSS px from the DOM layout)
+    // (low-passed: the panels should not shake with the pilot's head; they follow a look up or down)
+    const lip0 = Math.min(H * 0.9, Math.max(H * 0.42, s.lip ? s.lip[1] : H * 0.62));
+    const ldt = Math.min(0.2, (now - (this._lipT ?? now)) / 1000); this._lipT = now;
+    this._lipY = !isFinite(this._lipY) || Math.abs(lip0 - this._lipY) > H * 0.3 ? lip0 : this._lipY + (lip0 - this._lipY) * (1 - Math.exp(-ldt / 0.35));
+    const lipY = this._lipY;
+    // (the card's own box, read a few times a second; until it shows: the corner it is given, 340 x ~190 px)
+    if (!this._cardT || now - this._cardT > 250) {
+      this._cardT = now;
+      const r = document.getElementById('fs-why')?.getBoundingClientRect();
+      this._card = r && r.width > 0 && r.height > 0 ? [r.left, r.bottom] : null;
+    }
+    const cardL = this._card ? (this._card[0] - 12) * k : W - 364 * k, cardB = this._card ? (this._card[1] + 12) * k : 214 * k;
+    const yc = Math.max(170 * u, Math.min(lipY - 120 * u, lipY * 0.58));
+    const off = Math.max(0.155 * W, 205 * u);
+
+    // ---- left: speed, then gear / speedbrake chips
+    {
+      const bw = 196 * u, bh = 116 * u, x0 = W / 2 - off - bw, y0 = yc - bh / 2;
+      const bad = w.valid && (w.overspeed || w.stall), low = lvlOf('slow');
+      panel(x0, y0, bw, bh, bad ? 'rgba(255,90,74,0.8)' : 'rgba(140,255,175,0.30)');
+      font(15 * u, 600); text('速度', x0 + 13 * u, y0 + 23 * u, COL.lab);
+      font(12.5 * u, 500); text('KEAS · kt', x0 + bw - 13 * u, y0 + 23 * u, COL.lab, 'right');
+      font(50 * u, 700, NUM);
+      text(isFinite(Hd.keas) ? String(Math.round(Hd.keas)) : s.inc?.airdata_bad ? '- - -' : '—', x0 + bw - 13 * u, y0 + 76 * u, bad ? COL.red : low ? COL.amb : COL.txt, 'right');
+      font(14.5 * u, 500);
+      const pw = s.pw, sub = pw && pw.eng && !pw.glide
+        ? `推力 ${Math.round(pw.eng.n.reduce((t, v) => t + v, 0) / pw.eng.n.length)}% · 燃油 ${(pw.fuel / 1000).toFixed(1)} t`
+        : `地速 ${isFinite(Hd.gsKt) ? Math.round(Hd.gsKt) : '—'}${isFinite(Hd.mach) && Hd.mach > 0.5 ? ` · M ${Hd.mach.toFixed(2)}` : ''}`;
+      text(sub, x0 + 13 * u, y0 + bh - 14 * u, COL.lab);
+      // chips: gear (what matters most on the way down), speedbrake; on the ground the chute and the brakes
+      const chips = [];
+      const gp = gear.pos ?? 0, gf = s.inc?.gear_fault;
+      // (up while the director asks for it: amber; with the TOO LOW warning: red)
+      if (!onGnd) chips.push(gf ? ['起落架 卡住', COL.red] : gp > 0.98 ? ['起落架 放下', COL.txt] : gp > 0.02 ? ['起落架 放下中', COL.amb]
+        : ['起落架 收起', lvlOf('gear') ? COL.red : s.fd?.gear && !gear.down_cmd ? COL.amb : COL.wht]);
+      const sb = isFinite(s.surf?.speedbrake) ? Math.round(s.surf.speedbrake / 98.6 * 100) : null;
+      if (sb !== null) chips.push([`减速板 ${sb}%`, sb > 5 ? COL.amb : COL.wht]);
+      if (onGnd) {
+        chips.push([s.chute_jettisoned ? '减速伞 已抛' : (s.chute || 0) > 0.01 ? '减速伞 展开' : '减速伞 收', (s.chute || 0) > 0.01 ? COL.txt : COL.wht]);
+        chips.push([(s.brakes || 0) > 0.05 ? '刹车 ●' : '刹车', (s.brakes || 0) > 0.05 ? COL.txt : COL.wht]);
+      }
+      font(15 * u, 600);
+      let cy = y0 + bh + 8 * u;
+      const ch = 27 * u;
+      // two per row, right-aligned under the box
+      for (let i = 0; i < chips.length; i += 2) {
+        let x = x0 + bw;
+        for (const [t, c] of chips.slice(i, i + 2).reverse()) {
+          const tw = ctx.measureText(t).width + 20 * u;
+          x -= tw;
+          ctx.fillStyle = 'rgba(3,10,8,0.55)'; ctx.beginPath(); ctx.roundRect(x, cy, tw, ch, ch / 2); ctx.fill();
+          const a0 = ctx.globalAlpha;
+          ctx.strokeStyle = c; ctx.globalAlpha = a0 * 0.55; ctx.lineWidth = 1 * u; ctx.stroke(); ctx.globalAlpha = a0;
+          text(t, x + tw / 2, cy + ch / 2 + 5.5 * u, c, 'center');
+          x -= 6 * u;
+        }
+        cy += ch + 6 * u;
+      }
+    }
+
+    // ---- right: height, vertical speed, distance to the runway, heading
+    {
+      const bw = 214 * u, bh = 168 * u;
+      let x0 = W / 2 + off, y0 = yc - 116 * u / 2;
+      // clear of the situation card: under it if there is room above the glareshield, else further in
+      if (x0 + bw > cardL && y0 < cardB) {
+        if (cardB + bh + 40 * u < lipY) y0 = cardB; else x0 = Math.max(W / 2 + 70 * u, cardL - bw - 8 * u);
+      }
+      panel(x0, y0, bw, bh, lvlOf('pullup') || lvlOf('sink') ? (lvlOf('pullup') ? 'rgba(255,90,74,0.8)' : 'rgba(255,194,74,0.7)') : 'rgba(140,255,175,0.30)');
+      font(15 * u, 600); text('高度', x0 + 13 * u, y0 + 23 * u, COL.lab);
+      font(12.5 * u, 500); text('离地 · m', x0 + bw - 13 * u, y0 + 23 * u, COL.lab, 'right');
+      font(50 * u, 700, NUM);
+      const h = Hd.h;
+      text(isFinite(h) ? (h < 100 ? Math.max(h, 0).toFixed(h < 10 ? 1 : 0) : String(Math.round(h / (h > 3000 ? 10 : 1)) * (h > 3000 ? 10 : 1))) : '—', x0 + bw - 13 * u, y0 + 76 * u, COL.txt, 'right');
+      // vertical speed: arrow and m/s, amber / red with the sink-rate warnings
+      const vs = Hd.vs, sink = lvlOf('pullup') ? COL.red : lvlOf('sink') ? COL.amb : COL.txt;
+      font(15 * u, 600); text('升降', x0 + 13 * u, y0 + 108 * u, COL.lab);
+      font(28 * u, 700, NUM);
+      const vsT = isFinite(vs) ? `${vs > 0.05 ? '▲' : vs < -0.05 ? '▼' : ''} ${Math.abs(vs) < 10 ? Math.abs(vs).toFixed(1) : Math.round(Math.abs(vs))}` : '—';
+      text(vsT, x0 + bw - 50 * u, y0 + 110 * u, sink, 'right');
+      font(12.5 * u, 500); text('m/s', x0 + bw - 13 * u, y0 + 110 * u, COL.lab, 'right');
+      // distance to the threshold of the runway in use
+      ctx.strokeStyle = 'rgba(140,255,175,0.22)'; ctx.lineWidth = 1 * u;
+      ctx.beginPath(); ctx.moveTo(x0 + 10 * u, y0 + 122 * u); ctx.lineTo(x0 + bw - 10 * u, y0 + 122 * u); ctx.stroke();
+      font(15 * u, 600); text(g.rwy ? `跑道 ${g.rwy}` : '跑道', x0 + 13 * u, y0 + 150 * u, COL.lab);
+      font(26 * u, 700, NUM);
+      const d = Hd.thr;
+      text(isFinite(d) ? (d < 9950 ? (d / 1000).toFixed(1) : String(Math.round(d / 1000))) : '—', x0 + bw - 42 * u, y0 + 152 * u, COL.wht, 'right');
+      font(12.5 * u, 500); text('km', x0 + bw - 13 * u, y0 + 152 * u, COL.lab, 'right');
+      // heading / track under the box
+      if (isFinite(Hd.hdg)) {
+        const p3 = (v) => String(Math.round(((v % 360) + 360) % 360) % 360).padStart(3, '0');
+        font(15 * u, 600);
+        const t = `航向 ${p3(Hd.hdg)}°${isFinite(Hd.trk) && Math.abs(((Hd.trk - Hd.hdg + 540) % 360) - 180) > 2 ? `  航迹 ${p3(Hd.trk)}°` : ''}`;
+        const tw = ctx.measureText(t).width + 20 * u, ch = 27 * u, cy = y0 + bh + 8 * u;
+        ctx.fillStyle = 'rgba(3,10,8,0.55)'; ctx.beginPath(); ctx.roundRect(x0, cy, tw, ch, ch / 2); ctx.fill();
+        text(t, x0 + 10 * u, cy + ch / 2 + 5.5 * u, COL.wht);
+      }
+    }
+
+    // ---- top: warnings, then the "what next" line, then a fresh tower message
+    {
+      const xMin = 14 * u, xMax = cardL - 10 * k;
+      let y = 14 * u;
+      // fit one line of text into [xMin, xMax] around the middle: smaller font, then two lines
+      const lines = (str, px, maxW) => {
+        font(px, 700);
+        if (ctx.measureText(str).width <= maxW) return [[str], px];
+        const px2 = Math.max(px * 0.82, 13 * u);
+        font(px2, 700);
+        if (ctx.measureText(str).width <= maxW) return [[str], px2];
+        // two lines, split at a separator near the middle (or anywhere)
+        const cut = [' · ', '，', '：', ' — ', ' '].map((sep) => {
+          let best = -1;
+          for (let i = str.indexOf(sep); i >= 0; i = str.indexOf(sep, i + 1)) if (best < 0 || Math.abs(i - str.length / 2) < Math.abs(best - str.length / 2)) best = i;
+          return best >= 0 ? [best, sep.length] : null;
+        }).find(Boolean);
+        const i = cut ? cut[0] : Math.ceil(str.length / 2);
+        return [[str.slice(0, i), str.slice(i + (cut ? cut[1] : 0))], px2];
+      };
+      const banner = (str, px, col, back, edge) => {
+        const maxW = xMax - xMin - 28 * u;
+        const [ls, fp] = lines(str, px, maxW);
+        font(fp, 700);
+        const tw = Math.min(maxW, Math.max(...ls.map((l) => ctx.measureText(l).width))) + 28 * u;
+        const lh = fp * 1.32, bh = ls.length * lh + 12 * u;
+        const cx = Math.max(xMin + tw / 2, Math.min(W / 2, xMax - tw / 2));
+        ctx.fillStyle = back; ctx.beginPath(); ctx.roundRect(cx - tw / 2, y, tw, bh, 8 * u); ctx.fill();
+        if (edge) { ctx.strokeStyle = edge; ctx.lineWidth = 2 * u; ctx.stroke(); }
+        ls.forEach((l, i) => text(l, cx, y + 6 * u + lh * (i + 0.78), col, 'center'));
+        y += bh + 7 * u;
+      };
+      const flash = Math.floor(now / 450) % 2 === 0;
+      for (const x of warn.slice(0, 2)) {
+        const red = x.level >= 2;
+        banner(`${x.text}${x.zh ? `  ${x.zh}` : ''}`, 23 * u, red ? '#fff' : '#1a1204', red ? 'rgba(200,30,22,0.82)' : 'rgba(255,190,60,0.88)',
+          red && flash ? 'rgba(255,230,220,0.95)' : null);
+      }
+      if (warn.length > 2) { font(14 * u, 600); text(`还有 ${warn.length - 2} 条告警`, W / 2, y + 12 * u, COL.amb, 'center'); y += 22 * u; }
+      const cue = typeof deck.cue === 'string' ? deck.cue.trim() : '';
+      if (cue) banner(cue, 22 * u, COL.wht, 'rgba(3,10,8,0.58)', 'rgba(140,255,175,0.45)');
+      // tower: the newest message, for 12 s after it arrives
+      const atc = Array.isArray(deck.atc) && deck.atc.length ? deck.atc[deck.atc.length - 1] : null;
+      const atcKey = atc ? `${atc.t}|${atc.text}` : '';
+      if (atcKey !== this._atcKey) { this._atcKey = atcKey; this._atcT = now; }
+      if (atc && now - this._atcT < 12000) banner(`塔台：${atc.text}`, 17 * u, COL.cyan, 'rgba(3,10,14,0.55)', null);
+    }
+    ctx.restore();
   }
 
   // ------------------------------------------------------------------ where to fly (game mode)

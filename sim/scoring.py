@@ -62,6 +62,9 @@ def score(td: dict, stop: dict | None, scrapes, bounces: int, difficulty: str = 
             "total": round(total, 1), "grade": grade}
 
 
+VIOLATION = 25.0     # points lost for landing on a runway the tower had closed
+
+
 def report(td, stop, crash, scrapes, bounces, pilot, manual_share, hull=None, incidents=None,
            difficulty="real") -> dict:
     """The landing record sent to the clients (state message, key ``landing``).
@@ -82,13 +85,22 @@ def report(td, stop, crash, scrapes, bounces, pilot, manual_share, hull=None, in
                      "cross": td["cross_rwy"], "on_runway": bool(td["on_runway"]), "pitch": td["pitch"],
                      "bank": td["bank"], "rwy": td["rwy"], "t": td["t"],
                      # consumables at touchdown: CG against its limits, hydraulic systems left, weight
-                     "cg": td.get("cg", "ok"), "hyd": td.get("hyd", 3), "mass": td.get("mass")}
+                     "cg": td.get("cg", "ok"), "hyd": td.get("hyd", 3), "mass": td.get("mass"),
+                     # over the maximum landing weight; landed although the tower had the runway closed
+                     "heavy": bool(td.get("heavy", False)), "closed": bool(td.get("closed", False))}
     if stop is not None:
         out["stop"] = {"past_thr": stop["past_thr"], "cross": stop["cross_rwy"], "on_runway": bool(stop["on_runway"]),
                        "roll": stop["past_thr"] - td["past_thr"] if td is not None else 0.0,
-                       "time": stop["t"] - td["t"] if td is not None else 0.0}
+                       "time": stop["t"] - td["t"] if td is not None else 0.0,
+                       # heat in the wheel brakes at the stop (fraction of the brake energy limit)
+                       "brake": stop.get("brake")}
     if crash:
         out["score"] = {"items": [{"key": k, "pts": 0.0, "max": m} for k, m in ITEMS], "total": 0.0, "grade": "F"}
     elif td is not None and stop is not None:
         out["score"] = score(td, stop, scrapes, bounces, difficulty)
+        if td.get("closed"):
+            sc = out["score"]
+            sc["total"] = round(max(0.0, sc["total"] - VIOLATION), 1)
+            sc["grade"] = next((g for lim, g in GRADES if sc["total"] >= lim), "D")
+            sc["violation"] = VIOLATION
     return out

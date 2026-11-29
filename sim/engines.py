@@ -17,7 +17,11 @@ Model, deliberately one engine type and one law:
   from idle needs ~9 s to 95 %;
 * fuel flow from a constant thrust-specific fuel consumption, 0.08 kg/(N h) (0.8 kg/kgf/h, a dry
   turbojet's figure), growing mildly with Mach;
-* an engine that is shut down, failed or out of fuel runs down to zero (no windmill drag, no relight).
+* an engine that is shut down, failed or out of fuel runs down to zero (no windmill drag).  One that was
+  only shut down or flamed out (not ``failed``) can be relit in the air: the windmilling compressor needs
+  ``RELIGHT_KEAS`` of airspeed, and there must be fuel at the feed;
+* a fire (sim/incidents.py) burns while the engine runs; shutting the engine down fires its extinguisher,
+  the fire is out ``FIRE_OUT_S`` later and the engine is lost for the flight.
 
 Each engine pushes along the body x axis at its mount (body FRD, metres from the nominal CG): in
 nacelles on the wing roots beside the aft fuselage, 0.6 m below the CG (power gives a small nose-up
@@ -40,6 +44,8 @@ TAU_UP = 3.0               # spool-up time constant [s]
 TAU_DN = 2.0               # spool-down time constant [s]
 TSFC = 0.0816 / 3600.0     # thrust-specific fuel consumption [kg/(N s)] (0.8 kg per kgf per hour)
 RHO0 = 1.225
+RELIGHT_KEAS = 170.0       # windmill relight: equivalent airspeed needed [kt]
+FIRE_OUT_S = 4.0           # an engine shut down with a fire: extinguished after this long [s]
 # mounts (body FRD, from the nominal CG): left outer, left inner, right inner, right outer
 MOUNTS = np.array([[-8.6, -4.0, 0.6], [-8.6, -2.9, 0.6], [-8.6, 2.9, 0.6], [-8.6, 4.0, 0.6]])
 
@@ -58,6 +64,9 @@ class Engines:
         self.n = np.full(N_ENG, IDLE if active else 0.0)      # spool (thrust fraction of full, at sea level)
         self.run = np.full(N_ENG, bool(active))                # running (switched on, lit)
         self.failed = np.zeros(N_ENG, dtype=bool)              # failed: cannot run again
+        self.fire = np.zeros(N_ENG, dtype=bool)                # burning (sim/incidents.py)
+        self.fire_t = np.zeros(N_ENG)                          # ... for how long [s]
+        self._out_t = np.zeros(N_ENG)                          # ... time since its engine was shut down [s]
         self.thrust = np.zeros(N_ENG)                          # [N]
         self.thr = 0.0                                         # throttle command in use, 0 (idle) .. 1 (full)
         self.flow = 0.0                                        # total fuel flow [kg/s]
@@ -93,6 +102,46 @@ class Engines:
         self.failed[i] = True
         return True
 
+    def shutdown(self, i):
+        """One engine off by the pilot (it can be relit unless it has failed or burnt)."""
+        i = int(i)
+        if not 0 <= i < N_ENG or not self.run[i]:
+            return False
+        self.run[i] = False
+        return True
+
+    def relight(self, i, keas, fuel):
+        """Start engine i again in the air.  Returns None when it lit, else why not."""
+        i = int(i)
+        if not self.active or not 0 <= i < N_ENG:
+            return "no such engine"
+        if self.run[i]:
+            return "already running"
+        if self.failed[i] or self.fire[i]:
+            return "engine failed"
+        if fuel <= 0.0:
+            return "no fuel at the feed"
+        if keas < RELIGHT_KEAS:
+            return f"too slow to windmill ({keas:.0f} KEAS, needs {RELIGHT_KEAS:.0f})"
+        self.run[i] = True
+        return None
+
+    def flameout(self, i):
+        """Engine i goes out without damage (it can be relit)."""
+        i = int(i)
+        if not self.run[i]:
+            return False
+        self.run[i] = False
+        return True
+
+    def ignite(self, i):
+        i = int(i)
+        if self.fire[i] or self.failed[i]:
+            return False
+        self.fire[i] = True
+        self.fire_t[i] = self._out_t[i] = 0.0
+        return True
+
     # ------------------------------------------------------------------ time step
     def step(self, dt, thr, rho, mach, fuel):
         """Advance the spools by dt at throttle ``thr`` (0..1) in air of density rho / Mach mach, with
@@ -104,6 +153,18 @@ class Engines:
         if fuel <= 0.0 and self.run.any():
             self.run[:] = False
             self.events.append(("error", "jet fuel exhausted - all engines flamed out"))
+        if self.fire.any():
+            for i in np.flatnonzero(self.fire):
+                self.fire_t[i] += dt
+                if self.run[i]:
+                    self._out_t[i] = 0.0
+                    continue
+                # shut down: the extinguisher puts it out; the engine is lost
+                self._out_t[i] += dt
+                self.failed[i] = True
+                if self._out_t[i] >= FIRE_OUT_S:
+                    self.fire[i] = False
+                    self.events.append(("info", f"engine {i + 1} fire out"))
         target = np.where(self.run, IDLE + (1.0 - IDLE) * self.thr, 0.0)
         tau = np.where(target > self.n, TAU_UP, TAU_DN)
         self.n += (target - self.n) * np.minimum(1.0, dt / tau)
@@ -122,5 +183,5 @@ class Engines:
 
     def telemetry(self) -> dict:
         return {"n": [round(float(v) * 100.0, 1) for v in self.n], "run": [bool(v) for v in self.run],
-                "failed": [bool(v) for v in self.failed], "thrust": [round(float(v) / 1000.0, 1) for v in self.thrust],
+                "failed": [bool(v) for v in self.failed], "fire": [bool(v) for v in self.fire], "thrust": [round(float(v) / 1000.0, 1) for v in self.thrust],
                 "total": round(self.total / 1000.0, 1), "thr": round(self.thr, 3), "flow": round(self.flow * 3600.0, 0)}

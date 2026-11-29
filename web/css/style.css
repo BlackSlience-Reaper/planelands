@@ -585,7 +585,7 @@ body.replay #fs-panel, body.replay #touchctl, body.ui-hidden #replay-bar { displ
 /* while playing, event messages go to the top right: the top centre belongs to the warnings */
 /* nothing of the page's own chrome while flying: the name plate and the mode's button go (Esc has the menu) */
 body.flightsim .brand, body.flightsim #btn-flightsim { display: none; }
-body.flightsim #toasts { left: auto; right: 12px; top: 12px; transform: none; align-items: flex-end; }
+body.flightsim #toasts { left: auto; right: 12px; top: calc(12px + var(--why-h, 0px)); transform: none; align-items: flex-end; transition: top .25s; }
 body.flightsim .toast { max-width: min(460px, 42vw); }
 
 /* ---- cautions and warnings: the master light, then the messages on one glass plate */
@@ -615,6 +615,29 @@ body.flightsim .toast { max-width: min(460px, 42vw); }
 #fs-impact { position: fixed; inset: 0; z-index: 4; pointer-events: none; opacity: 0; }
 #fs-impact.bird { animation: fsimpact 0.9s ease-out; background: radial-gradient(circle at 50% 40%, rgba(255, 240, 230, 0.85), rgba(140, 20, 10, 0.55) 60%, rgba(40, 0, 0, 0.7)); }
 #fs-impact.light { animation: fsimpact 0.5s ease-out; background: rgba(235, 240, 255, 0.9); }
+#fs-impact.fire { animation: fsimpact 1.4s ease-out; background: radial-gradient(ellipse at 50% 110%, rgba(255, 150, 40, 0.75), rgba(200, 40, 10, 0.35) 55%, transparent 80%); }
+/* in the flight deck the windshield HUD shows the warnings and the cue (ui/hud.js): no second copy over the view,
+   and the folded panel shrinks to its two buttons so it does not cover the displays */
+body.flightsim.fs-deck #fs-alert { display: none !important; }
+body.fs-deck.fs-fold #fs-panel .fs-side { display: none; }
+/* the situation card (top right): what is happening and why the cue asks for what it asks */
+#fs-why { position: fixed; right: 12px; top: 12px; width: 326px; padding: 10px 12px 9px; z-index: 6; display: none; pointer-events: none; }
+body.flightsim #fs-why.on { display: block; }
+body.ui-hidden #fs-why { display: none !important; }
+#fs-why h4 { display: flex; align-items: baseline; gap: 7px; margin: 0 0 7px; font: 700 12px/1.2 var(--sans); letter-spacing: 0.02em; color: #fff; }
+#fs-why h4 span { font-weight: 400; font-size: 10.5px; }
+#fs-why.warn { border-color: rgba(255, 107, 90, 0.6); box-shadow: 0 0 0 1px rgba(255, 79, 62, 0.25), 0 10px 34px rgba(120, 10, 0, 0.35); }
+#fs-why.caution { border-color: rgba(255, 207, 90, 0.4); }
+#fs-why ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+#fs-why li { position: relative; padding: 1px 0 1px 11px; }
+#fs-why li::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; background: var(--accent2); }
+#fs-why li.l1::before { background: var(--warn); }
+#fs-why li.l2::before { background: var(--bad); }
+#fs-why li b { display: block; font: 600 12.5px/1.4 var(--sans); color: var(--text); }
+#fs-why li.l2 b { color: #ff9c8e; }
+#fs-why li span { display: block; margin-top: 2px; font-size: 12px; line-height: 1.42; color: var(--label-2); }
+#fs-why li span::before { content: "→ "; color: var(--accent); }
+@media (max-width: 760px) { #fs-why { left: 8px; right: 8px; top: calc(var(--st, 0px) + 250px); width: auto; } #fs-why li:nth-child(n+2) { display: none; } }
 @keyframes fsimpact { 0% { opacity: 1; } 100% { opacity: 0; } }
 #fs-crack { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 3; pointer-events: none; display: none; opacity: 0.18; }
 #fs-crack.on { display: block; }
@@ -729,7 +752,7 @@ body.flightsim:not(.fs-full) #fs-help { left: 12px; }
 
 /* ---- systems: APU fuel / hydraulics, propellant tanks, CG, surfaces (T shows / hides it; it comes up by itself
    when a flight starts with something to manage) */
-#fs-sys { position: fixed; left: 12px; bottom: 12px; width: 264px; padding: 13px 14px 12px; z-index: 5; display: none; }
+#fs-sys { position: fixed; left: 12px; bottom: 12px; width: 276px; padding: 13px 14px 12px; z-index: 5; display: none; max-height: calc(100vh - 72px); overflow: hidden auto; scrollbar-width: thin; }
 body.flightsim.fs-sys #fs-sys { display: block; }
 body.flightsim.fs-full #fs-sys, body.ui-hidden #fs-sys { display: none; }
 #fs-sys h3 { display: flex; align-items: baseline; gap: 6px; margin: 0 0 10px; font: 700 15px/1.2 var(--sans); letter-spacing: 0; color: #fff; }
@@ -759,6 +782,38 @@ body.flightsim.fs-full #fs-sys, body.ui-hidden #fs-sys { display: none; }
 .fs-valves { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 9px; }
 .fs-valves button { padding: 6px 2px; border: 0; border-radius: 10px; font-size: 11px; white-space: nowrap; }
 .fs-valves button.on { color: var(--on-accent); background: var(--accent); font-weight: 600; }
+.fs-valves button.lock { opacity: 0.38; text-decoration: line-through; }
+/* a tank that is flowing (dumping / cross-feeding) */
+.fs-gauge i.flow { background-image: repeating-linear-gradient(110deg, rgba(255, 255, 255, 0.5) 0 4px, transparent 4px 9px); background-size: 18px 100%; animation: fsflow 0.7s linear infinite; }
+@keyframes fsflow { to { background-position: -18px 0; } }
+/* landing weight against the maximum landing weight */
+.fs-wbar { position: relative; height: 16px; margin: 0 0 8px; border-radius: 6px; overflow: hidden; background: rgba(255, 255, 255, 0.09); }
+.fs-wbar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(108, 240, 160, 0.34); transition: width .4s; }
+.fs-wbar.bad i { background: rgba(255, 150, 60, 0.5); }
+.fs-wbar s { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; opacity: 0.85; }
+.fs-wbar b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 500 10.5px/1 var(--num); font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.fs-wbar.bad b { color: #ffd9a8; }
+.fs-dumpst { margin-top: 7px; padding: 4px 8px; border-radius: 8px; font-size: 10.5px; line-height: 1.35; color: var(--label-2); background: rgba(255, 255, 255, 0.05); }
+.fs-dumpst:empty { display: none; }
+.fs-dumpst.on { color: var(--accent); }
+.fs-dumpst.mid { color: var(--warn); background: rgba(255, 207, 90, 0.1); }
+.fs-dumpst.bad { color: #ff8a7a; background: rgba(255, 79, 62, 0.14); }
+.fs-trimrow { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; font-size: 10.5px; color: var(--label-2); white-space: nowrap; }
+.fs-trimrow:empty { display: none; }
+.fs-trimrow label { color: #fff; font-weight: 600; font-size: 11px; }
+.fs-trimrow b { font: 500 11px/1 var(--num); font-variant-numeric: tabular-nums; color: var(--text); }
+.fs-trimrow .mid, .fs-trimrow .mid b { color: var(--warn); }
+.fs-trimrow .bad, .fs-trimrow .bad b { color: var(--bad); }
+.fs-trimrow span:last-child { margin-left: auto; }
+/* the airframe part by part */
+.fs-body { display: flex; gap: 10px; align-items: center; }
+#fs-parts { width: 84px; height: 112px; flex: none; border-radius: 14px; background: var(--well); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06); }
+#fs-partlist { flex: 1; min-width: 0; list-style: none; margin: 0; padding: 0; }
+#fs-partlist li { display: flex; align-items: baseline; gap: 6px; margin: 4px 0; font-size: 11px; color: var(--label-2); }
+#fs-partlist li b { margin-left: auto; font: 500 11px/1 var(--num); font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+#fs-partlist li.ok label { color: var(--good); }
+#fs-partlist li.mid label, #fs-partlist li.mid b { color: var(--warn); }
+#fs-partlist li.bad label, #fs-partlist li.bad b { color: var(--bad); }
 .fs-fuels { grid-template-columns: repeat(6, 1fr); }
 /* surfaces as they move: elevons L / R, body flap, rudder, speedbrake */
 .fs-surf { display: grid; grid-template-columns: repeat(5, auto); justify-content: space-between; gap: 4px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--sep); }
@@ -807,7 +862,7 @@ body.flightsim.fs-sys:not(.fs-full) #fs-help { left: 288px; }
   .fs-envs, .fs-fuels { grid-template-columns: repeat(3, 1fr); }
   .fs-keys { display: none; }
   #fs-sys { left: var(--sl); right: var(--sr); width: auto; bottom: calc(var(--sb) + var(--dock-h) + 160px); }
-  body.flightsim #toasts { top: calc(var(--st) + 250px); }
+  body.flightsim #toasts { top: calc(var(--st) + 250px + var(--why-h, 0px)); }
 }
 
 /* jet ferry (sim/engines.py): flight type, departure airports, engine row, engines + jet fuel, autothrottle */
@@ -839,16 +894,28 @@ body.flightsim.fs-sys:not(.fs-full) #fs-help { left: 288px; }
 .fs-jetsys { display: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--sep); }
 #flightsim.jet .fs-jetsys { display: block; }
 .fs-engcells { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
-.fs-engcells div { padding: 5px 6px; border-radius: 10px; background: var(--fill-2); }
-.fs-engcells div.on { box-shadow: inset 0 0 0 1px rgba(108, 240, 160, 0.45); }
-.fs-engcells div.bad { background: rgba(255, 79, 62, 0.2); box-shadow: inset 0 0 0 1px rgba(255, 107, 90, 0.8); }
+.fs-engcells button { padding: 5px 6px; border: 0; border-radius: 10px; background: var(--fill-2); text-align: left; cursor: pointer; }
+.fs-engcells button.on { box-shadow: inset 0 0 0 1px rgba(108, 240, 160, 0.45); }
+.fs-engcells button.out { box-shadow: inset 0 0 0 1px rgba(255, 207, 90, 0.7); }
+.fs-engcells button.out b { color: var(--warn); }
+.fs-engcells button.bad { background: rgba(255, 79, 62, 0.2); box-shadow: inset 0 0 0 1px rgba(255, 107, 90, 0.8); }
+.fs-engcells button.fire { background: rgba(255, 110, 30, 0.42); box-shadow: inset 0 0 0 1px rgba(255, 170, 90, 0.95); animation: fsfire 0.5s steps(2) infinite; }
+.fs-engcells button.fire b { color: #fff; }
+@keyframes fsfire { 50% { background: rgba(255, 60, 30, 0.7); } }
 .fs-engcells label { display: block; font-size: 10px; color: var(--label-2); }
 .fs-engcells b { display: block; font: 600 12px/1.3 var(--num); font-variant-numeric: tabular-nums; color: var(--text); }
-.fs-engcells div.bad b { color: var(--bad); }
+.fs-engcells button.bad b { color: var(--bad); }
 .fs-engcells small { font: 10px var(--num); color: var(--label-2); }
 .fs-jetfuel { display: grid; grid-template-columns: 44px 1fr 64px; align-items: center; gap: 6px; margin-top: 7px; }
 .fs-jetfuel label { font-size: 11px; color: var(--label-2); }
-.fs-jetfuel b { font: 500 11px/1 var(--num); font-variant-numeric: tabular-nums; color: var(--text); text-align: right; }
+.fs-jetfuel b { font: 500 11px/1 var(--num); font-variant-numeric: tabular-nums; color: var(--text); text-align: right; white-space: nowrap; }
+.fs-jetfuel.off label, .fs-jetfuel.off b { color: var(--label-3, rgba(235, 235, 245, 0.42)); }
+.fs-jetfuel.off .fs-gauge i { opacity: 0.55; }
+.fs-fuelv { grid-template-columns: 1fr 1fr; }
+.fs-fuelv .fs-seg { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); }
+.fs-fuelv .fs-seg button { padding: 4px 2px; }
+.fs-fuelv .fs-seg button.on { color: #fff; background: var(--seg-thumb); font-weight: 500; }
+.fs-fuelv kbd { margin-left: 3px; font-size: 9.5px; opacity: 0.7; }
 #fs-help table.fs-jetkeys { display: none; margin-top: 6px; }
 #flightsim.jet #fs-help table.fs-jetkeys { display: block; }
 #fs-help tr:has(th) { column-span: all; }

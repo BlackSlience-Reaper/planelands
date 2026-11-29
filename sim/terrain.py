@@ -13,21 +13,8 @@ from .geometry import ROOT, WORLD_PATH, load_json
 class Terrain:
     def __init__(self, world: dict | None = None, verbose=True):
         self.world = world or load_json(WORLD_PATH)
-        rw = self.world["runway"]
-        self.rwy_elev = float(rw["elevation"])
-        h = math.radians(rw["heading_deg"])
-        self.rwy_dir = np.array([math.sin(h), math.cos(h)])          # along (toward RWY33 direction)
-        self.rwy_right = np.array([math.cos(h), -math.sin(h)])       # right of the RWY33 direction
-        self.rwy_c = np.array(rw["center_en"], dtype=float)
-        self.rwy_half_len = 0.5 * rw["length"]
-        self.rwy_half_w = 0.5 * rw["width"]
-        self.rwy_overrun = rw["overrun"]
-        self.rwy_shoulder = rw["shoulder"]
-        self._cx, self._cy = float(self.rwy_c[0]), float(self.rwy_c[1])
-        self._dx, self._dy = float(self.rwy_dir[0]), float(self.rwy_dir[1])
-        self._rx, self._ry = float(self.rwy_right[0]), float(self.rwy_right[1])
-        self._lim_a = self.rwy_half_len + self.rwy_overrun
-        self._lim_c = self.rwy_half_w + self.rwy_shoulder
+        self.home = None             # the site's own runway as a level strip, while another one is landed on
+        self.set_runway(None)
         self.h = None
         self.size = 0
         self.extent = 1.0
@@ -36,6 +23,34 @@ class Terrain:
         # half length, half width, elevation); empty in an unpowered flight
         self.extra = []
         self.reload(verbose)
+
+    def set_runway(self, rw=None):
+        """The landing runway: the site's own (None) or another strip on its map (a diversion; a dict
+        like world["runway"]).  The runway frame, the exact runway height and on_runway() follow it;
+        the site's own runway stays level ground."""
+        own = self.world["runway"]
+        if rw is None:
+            rw = own
+        self.rwy_elev = float(rw["elevation"])
+        h = math.radians(rw["heading_deg"])
+        self.rwy_dir = np.array([math.sin(h), math.cos(h)])          # along (toward RWY33 direction)
+        self.rwy_right = np.array([math.cos(h), -math.sin(h)])       # right of the RWY33 direction
+        self.rwy_c = np.array(rw["center_en"], dtype=float)
+        self.rwy_half_len = 0.5 * rw["length"]
+        self.rwy_half_w = 0.5 * rw["width"]
+        self.rwy_overrun = rw.get("overrun", 150.0)
+        self.rwy_shoulder = rw.get("shoulder", 7.5)
+        self._cx, self._cy = float(self.rwy_c[0]), float(self.rwy_c[1])
+        self._dx, self._dy = float(self.rwy_dir[0]), float(self.rwy_dir[1])
+        self._rx, self._ry = float(self.rwy_right[0]), float(self.rwy_right[1])
+        self._lim_a = self.rwy_half_len + self.rwy_overrun
+        self._lim_c = self.rwy_half_w + self.rwy_shoulder
+        if rw is own:
+            self.home = None
+        else:
+            ho = math.radians(own["heading_deg"])
+            self.home = (float(own["center_en"][0]), float(own["center_en"][1]), math.sin(ho), math.cos(ho),
+                         0.5 * own["length"] + own["overrun"], 0.5 * own["width"] + own["shoulder"], float(own["elevation"]))
 
     def add_strip(self, c, d, half_len, half_w, elev):
         self.extra.append((float(c[0]), float(c[1]), float(d[0]), float(d[1]), float(half_len), float(half_w),
@@ -97,7 +112,7 @@ class Terrain:
         """Ground (or water surface) height at (E, N): runway exact, else heightmap (>= sea level)."""
         if self.on_runway(e, n):
             return self.rwy_elev
-        for cx, cy, dx, dy, la, lc, el in self.extra:
+        for cx, cy, dx, dy, la, lc, el in (self.extra if self.home is None else [self.home] + self.extra):
             de, dn = e - cx, n - cy
             if abs(de * dx + dn * dy) <= la and abs(de * dy - dn * dx) <= lc:
                 return el

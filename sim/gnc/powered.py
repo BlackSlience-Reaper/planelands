@@ -21,6 +21,9 @@ Phases
     INBOUND  along the extended centreline toward the runway, at the cruise altitude and speed
     RTO      rejected take-off: idle, full brakes
 
+The tower (sim/incidents.py) can hold the flight (``hold``: it circles at the gate at the cruise altitude
+until cleared, and the Simulator cuts no engine meanwhile) and send it to another runway (``retarget``).
+
 Long-haul routes (sim/longhaul.py) fly two legs with this law.  mode "depart" (leg 1): the destination
 is the exit point near the edge of the origin's map - ENROUTE straight to it, climbing to the cruise
 altitude all the way, never ORBIT or INBOUND (the Simulator ends the leg there).  mode "arrive" (leg 2):
@@ -100,7 +103,34 @@ class PoweredGuidance:
         thr = np.asarray(dest["thr"], float)
         self.gate = thr - GATE_D * np.asarray(dest["d"], float)
         self.fix = thr - FIX_D * np.asarray(dest["d"], float)
+        self.hold = False          # the tower's hold: circle at the gate until it is lifted
         self.reset()
+
+    def retarget(self, dest, cruise_alt=None):
+        """Another landing end (the other end of the runway, or a diversion): back out to its gate."""
+        self.dest = dest
+        self.dest_rwy = _Rwy(dest["thr"], dest["d"])
+        thr = np.asarray(dest["thr"], float)
+        self.gate = thr - GATE_D * np.asarray(dest["d"], float)
+        self.fix = thr - FIX_D * np.asarray(dest["d"], float)
+        if cruise_alt is not None:
+            self.cruise_alt = float(cruise_alt)
+            self.cruise_keas = CRUISE_KEAS if self.cruise_alt < 5500.0 else 260.0
+            self.ceiling = False
+        self.target_pt = None
+        if self.phase in ("ENROUTE", "ORBIT", "INBOUND"):
+            self.phase = "ENROUTE"
+            self.must_gate = True
+
+    def set_hold(self, on):
+        """The tower's hold: on - go (back) to the gate and circle there; off - carry on inbound."""
+        self.hold = bool(on)
+        if on and self.phase == "INBOUND":
+            self.phase = "ENROUTE"
+            self.target_pt = self.gate
+            self.must_gate = True
+        if on and self.phase in ("ENROUTE", "CLIMB"):
+            self.target_pt = self.gate
 
     def reset(self):
         air = self.mode == "arrive"
@@ -229,16 +259,16 @@ class PoweredGuidance:
         tp = self.target_pt if self.target_pt is not None else self.gate
         dg = float(math.hypot(tp[0] - s.pos[0], tp[1] - s.pos[1]))
         if ph == "ENROUTE" and dg < 3000.0 and self.mode != "depart":
-            if h < hc - 400.0:
+            if h < hc - 400.0 or self.hold:
                 self.phase = ph = "ORBIT"
                 self.orbit_dir = 1.0 if y < 0.0 else -1.0       # circle toward the centreline side
             else:
                 self.phase = ph = "INBOUND"
                 self.target_pt = None
-        if ph == "ORBIT" and h >= hc - 150.0:
+        if ph == "ORBIT" and h >= hc - 150.0 and not self.hold:
             self.phase = ph = "ENROUTE"
             self.target_pt = None
-        if ph == "ENROUTE" and not self.must_gate and self.mode != "depart":
+        if ph == "ENROUTE" and not self.must_gate and not self.hold and self.mode != "depart":
             # between the gate and the runway, near the centreline and flying toward the runway: join it
             along = abs(_wrap(s.track - math.degrees(self.dest_rwy.heading))) < 60.0
             if -GATE_D < x < -6000.0 and abs(y) < 4000.0 and h >= hc - 400.0 and along:
@@ -264,10 +294,13 @@ class PoweredGuidance:
         climbing = h < hc - 250.0
         # climb performance exhausted (an engine lost, or the ceiling): less than 1 m/s at full power for 45 s -
         # the cruise altitude becomes this one (the Simulator then also accepts a shortened glide approach)
+        # - or the speed itself gives way at full power (an engine lost in the turn of the orbit, a downdraught):
+        # 15 kt under the climb speed for 12 s
         if climbing and ph in ("ENROUTE", "ORBIT") and eng is not None and eng.thr > 0.98:
-            if s.vs < 1.0:
+            slow = keas < CLIMB_KEAS - 15.0
+            if s.vs < 1.0 or slow:
                 self._slow_t = t if self._slow_t is None else self._slow_t
-                if t - self._slow_t > 45.0:
+                if t - self._slow_t > (12.0 if slow else 45.0):
                     self.cruise_alt = hc = float(h)
                     self.cruise_keas = CRUISE_KEAS if hc < 5500.0 else 260.0
                     self.ceiling = True
@@ -288,7 +321,8 @@ class PoweredGuidance:
             self.gi = math.radians(s.gamma)
         # while climbing the speed law never asks for a descent (it trades the climb for speed, not height),
         # and close to the ground it keeps at least a 2 deg climb
-        lo_g = math.radians(2.0 if s.agl_gear < 1500.0 else 0.0) if climbing else math.radians(-3.0)
+        # (but well under the climb speed and high enough, the height gives way before the wing stalls)
+        lo_g = math.radians(2.0 if s.agl_gear < 1500.0 else (-3.0 if e_v < -8.0 else 0.0)) if climbing else math.radians(-3.0)
         hi_g = math.radians(14.0)
         gam_spd = float(np.clip(self.gi + 0.006 * e_v, lo_g, hi_g))
         if climbing:
@@ -337,7 +371,7 @@ class PoweredGuidance:
 
     def _tel(self, s):
         x, y = self.dest_rwy.to_rwy(s.pos[0], s.pos[1])
-        self.tel = {"phase": self.phase, "target": dict(self.target), "dist_thr": self.dist_thr(s),
+        self.tel = {"phase": self.phase, "target": dict(self.target), "dist_thr": self.dist_thr(s), "hold": bool(self.hold),
                     "gate": [float(self.gate[0]), float(self.gate[1])],
                     # the point being flown to en route (the gate or the fix; None once inbound on the centreline)
                     "wp": None if self.target_pt is None else [float(self.target_pt[0]), float(self.target_pt[1])],

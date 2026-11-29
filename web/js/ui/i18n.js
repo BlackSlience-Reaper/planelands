@@ -2,7 +2,69 @@
 // Phrase-level rules so numbers are kept and unknown text simply passes through.
 const KIND = { cold: '冷启动', warm: '热启动', final: '五边', switch: '改选进场' };
 
+const PARTS = { nose: '机头', 'left wing': '左翼', 'right wing': '右翼', fuselage: '机身', 'vertical tail': '垂尾', 'aft fuselage': '后机身',
+  'nose gear': '前起落架', 'left main gear': '左主起落架', 'right main gear': '右主起落架' };
+const PART_RE = 'nose gear|left main gear|right main gear|left wing|right wing|vertical tail|aft fuselage|fuselage|nose';
+const ENGS = { 'left outer': '左外', 'left inner': '左内', 'right inner': '右内', 'right outer': '右外' };
+const ENG_RE = 'left outer|left inner|right inner|right outer';
+
 const RULES = [
+  // the tower (sim/incidents.py _say)
+  [/^tower: weather deteriorating - wind (\d+)\/(\d+) m\/s, (thunderstorm over the field, runway wet|rain and low cloud, turbulence)/,
+    (m, d, v, k) => `塔台：天气转坏，风 ${d}° / ${v} m/s，${k.startsWith('thunder') ? '雷暴压到机场上空，跑道积水' : '降雨、云底压低，有颠簸'}`],
+  [/^tower: wind shift - runway (\S+) in use, (\d+) m\/s tailwind on (?:RWY)?(\S+)/, '塔台：风向变了，$3 号跑道顺风 $2 m/s，改用 $1 号跑道'],
+  [/^tower: runway change - runway (\S+) in use(?:, vehicle on the first part of (?:RWY)?(\S+))?/, (m, n, o) => `塔台：换跑道，改用 ${n} 号跑道${o ? `（${o} 号那头有车辆）` : ''}`],
+  [/^tower: runway closed, disabled aircraft on the runway - hold at the gate, expect (\d+) min/, '塔台：跑道关闭，有故障飞机停在跑道上。在入口点盘旋等待，预计 $1 分钟'],
+  [/^tower: runway closed, disabled aircraft on the runway - divert to (\S+) runway (\S+), (\d+) km/, (m, a, e, d) => `塔台：跑道关闭，有故障飞机停在跑道上。备降 ${a.toUpperCase()} ${e} 号跑道，距离 ${d} km`],
+  [/^tower: runway stays closed - divert to (\S+) runway (\S+), (\d+) km/, (m, a, e, d) => `塔台：跑道短时间开不了，备降 ${a.toUpperCase()} ${e} 号跑道，距离 ${d} km`],
+  [/^tower: traffic on the runway - hold at the gate, expect (\d+) min/, '塔台：跑道上有飞机，在入口点盘旋等待，预计 $1 分钟'],
+  [/^tower: runway open - cleared for the approach/, '塔台：跑道已开放，可以进场'],
+  [/^tower: hold cancelled - cleared to land/, '塔台：等待取消，可以着陆'],
+  [/^tower: fuel (\d+) kg - runway cleared for you, cleared for the approach/, '塔台：你的燃油只剩 $1 kg，跑道已为你清空，可以进场'],
+  [/^diverting to (\S+) \((\d+) km\): runway (\S+), (\d+) x (\d+) m, elevation (-?\d+) m/, (m, a, d, e, l, w, h) => `备降 ${a.toUpperCase()}（${d} km）：${e} 号跑道，${l} × ${w} m，标高 ${h} m`],
+  [/^incident rwy: the other end is out of reach from here/, '意外：从这里够不着跑道另一头，换跑道作罢'],
+  [/^incident closed: no other airport within reach from here/, '意外：附近没有够得着的备降场，跑道关闭作罢'],
+  [/^incident hold: only for a flight under power on its way to the runway/, '意外：盘旋等待只用于带动力飞向跑道的航段'],
+  [/^incident (fire|flameout): no engine running/, '意外：没有正在运行的发动机'],
+  [/^incident feed: no jet fuel system in use/, '意外：这次飞行不用喷气燃油'],
+  [/^incident chute armed: the drag chute will not deploy/, '意外待发：减速伞放不出来'],
+  // engines one by one, the fuel feed (sim/engines.py, sim/systems.py)
+  [new RegExp(`^engine (\\d) \\((${ENG_RE})\\) fire - shut that engine down`), (m, n, w) => `${n} 号发动机（${ENGS[w]}）起火：关掉这台发动机（Shift+${n}）`],
+  [new RegExp(`^engine (\\d) \\((${ENG_RE})\\) flamed out - relight possible`), (m, n, w) => `${n} 号发动机（${ENGS[w]}）熄火：可以空中重新点火（Shift+${n}，170 kt 以上）`],
+  [/^engine (\d) shut down \(fire\)/, '$1 号发动机已关车（灭火）'],
+  [/^engine (\d) shut down by the pilot/, '$1 号发动机已关车'],
+  [/^engine (\d) fire out/, '$1 号发动机的火灭了'],
+  [/^engine (\d) destroyed by the fire/, '$1 号发动机被烧毁'],
+  [/^engine (\d) relit/, '$1 号发动机重新点着了'],
+  [/^engine (\d) relight failed: (.+)$/, (m, n, w) => `${n} 号发动机点火失败：${{ 'already running': '它已经在转', 'engine failed': '这台已经损坏', 'no fuel at the feed': '供油的油箱没油', 'no such engine': '没有这台发动机' }[w] || (/slow|KEAS|speed/i.test(w) ? '速度太低，风车转速不够（170 kt 以上）' : w)}`],
+  [/^(aft|forward) fuel tank feed valve failed shut - (\d+) kg there reach the engines only through the transfer pump/,
+    (m, k, f) => `${k === 'aft' ? '后' : '前'}油箱供油阀卡死在关位：那里的 ${f} kg 只能靠转输泵调到另一箱才用得上`],
+  [/^fuel starvation: the feeding tank is empty, (\d+) kg left in the other/, '断油：供油的油箱空了，另一箱还有 $1 kg（按 / 换供油箱）'],
+  [/^fuel feed -> (both|fwd|aft)/, (m, k) => `供油：${{ both: '前后两箱一起', fwd: '只用前油箱', aft: '只用后油箱' }[k]}`],
+  [/^fuel transfer started \(automatic\)/, '燃油转输泵已自动打开'],
+  [/^fuel transfer stopped: source tank empty or destination full/, '燃油转输停止：抽的那箱空了，或者另一箱满了'],
+  // load, dump valves, brakes (sim/systems.py)
+  [/^dump valves locked: below the dump floor or gear down/, '排放阀锁着：离地太低或起落架已放下'],
+  [/^dump valves closed and locked: (gear down|below (\d+) m) - ([\d.]+) t on board/, (m, w, h, t) => `排放阀已关闭并锁死（${h ? `低于 ${h} m` : '起落架已放下'}）：带着 ${t} t 着陆`],
+  [/^below the maximum landing weight: ([\d.]+) t/, '已降到最大着陆重量以下：$1 t'],
+  [/^brakes hot: (\d+)% of the brake energy limit/, '刹车很热：已到能量上限的 $1%'],
+  [/^brake energy limit exceeded \((\d+)%\): the brakes are fading/, '刹车超过能量上限（$1%）：正在衰退'],
+  [/^wheel fuse plugs melted: main tyres deflated \(brake heat (\d+)%\)/, '易熔塞熔化，主轮泄气（刹车热量 $1%）'],
+  [/^speedbrake drive degraded at (\d+)%: it moves at (\d+)% of its rate - plan the energy ahead/, '减速板驱动受损（停在 $1% 附近）：只剩 $2% 的速度，能量要提前管'],
+  [/^drag chute failed to deploy at (\d+) KGS - wheel brakes only/, '减速伞没有放出来（$1 kt）：只能靠刹车'],
+  // the airframe's parts and fire (sim/incidents.py)
+  [new RegExp(`^FIRE: (${PART_RE}) \\((.+)\\)$`), (m, p, w) => `起火：${PARTS[p]}（${w
+    .replace(/^hard landing ([\d.]+) m\/s$/, '重着陆 $1 m/s，液压油喷到高温刹车上')
+    .replace(/^APU (\d) hydrazine leak$/, 'APU $1 泄漏的联氨被点着').replace(/^forced$/, '调试')
+    .replace(new RegExp(`^spread from the (${PART_RE})$`), (x, q) => `从${PARTS[q]}烧过来`)}）`],
+  [new RegExp(`^fire out: (${PART_RE})( \\(fire crews\\))?`), (m, p, c) => `${PARTS[p]}的火灭了${c ? '（消防车）' : ''}`],
+  [/^(left wing|right wing) damaged \((\d+)%\): its elevons move at half rate/, (m, p, h) => `${PARTS[p]}受损（${h}%）：这一侧升降副翼只剩一半速度`],
+  [/^vertical tail damaged \((\d+)%\): rudder and speedbrake move at half rate/, '垂尾受损（$1%）：方向舵和减速板只剩一半速度'],
+  [/^aft fuselage damaged \((\d+)%\): hydraulic system (\d) lost/, '后机身受损（$1%）：$2 号液压系统失效'],
+  [/^nose damaged \((\d+)%\): windshield cracked/, '机头受损（$1%）：风挡破裂'],
+  [/^nose gear damaged \((\d+)%\): nose-wheel steering lost/, '前起落架受损（$1%）：前轮转向失效'],
+  [/^(nose gear|left main gear|right main gear) collapsed \((.+)\)$/, (m, p, c) => `${PARTS[p]}折断（${c.replace(/^hard landing ([\d.]+) m\/s$/, '重着陆 $1 m/s').replace(/^fire$/, '起火').replace(/^brake fire$/, '刹车起火')}）`],
+  [/^(left|right) main tyre failed on the runway \(gear damaged\) - pulling (left|right), (left|right) brake lost/, (m, s) => `${s === 'left' ? '左' : '右'}主起落架受损，轮胎爆了：飞机往${s === 'left' ? '左' : '右'}跑偏，${s === 'left' ? '左' : '右'}侧刹车失效`],
   // envelope warnings (sim/envelope.py)
   [/^OVERSPEED: (\d+) KEAS above VMO (\d+) KEAS, qbar ([\d.]+) kPa/, '超速：当量空速 $1 kt，超过 VMO $2 kt（动压 $3 kPa）'],
   [/^OVERSPEED: (\d+) KEAS above VLE (\d+) KEAS \(gear not up\), qbar ([\d.]+) kPa/, '超速：当量空速 $1 kt，起落架未收起，超过 VLE $2 kt（动压 $3 kPa）'],
@@ -104,7 +166,9 @@ const RULES = [
       return `${sd}主轮接地爆胎${why === 'tyre limit exceeded' ? '（超过轮胎限制）' : ''}：飞机往${sd}跑偏，${sd}侧刹车失效`;
     }],
   [/^hard landing: sink ([\d.]+) m\/s - airframe damage (\d+)%/, '重着陆：下沉率 $1 m/s，机体受损 $2%'],
-  [/airframe structural failure \((.+)\)$/, (m, c) => `机体结构失效（${c
+  [/ - (nose|left wing|right wing|fuselage|vertical tail|aft fuselage)$/, (m, p) => `：${PARTS[p]}`],
+  [/airframe structural failure \((.+)\)(?=：|$)/, (m, c) => `机体结构失效（${c
+    .replace(/^engine (\d) fire$/, '$1 号发动机起火').replace(/^fire$/, '起火').replace(/^brake fire$/, '刹车起火').replace(/^hydrazine fire$/, '联氨起火')
     .replace(/^bird strike$/, '鸟撞').replace(/^lightning strike$/, '雷击').replace(/^overspeed$/, '超速')
     .replace(/^overload ([\d.]+) g$/, '过载 $1 g').replace(/^hard landing ([\d.]+) m\/s$/, '重着陆 $1 m/s')
     .replace(/^tyre failure$/, '爆胎').replace(/^ground contact \((\w+)\)$/, (x, r) => `擦地：${{ wing_l: '左翼尖', wing_r: '右翼尖', tail: '体襟翼', nozzle: '喷管', belly: '机腹', fin: '垂尾', upper: '机背', nose: '机头' }[r] || r}`)}）`],
@@ -143,7 +207,7 @@ const RULES = [
   [/^incident (engine_fail|ingest): no engine running/, '意外：没有正在运行的发动机'],
   [/^climb performance exhausted at (\d+) m: cruising there/, '全推力也爬不上去了：就在 $1 m 巡航'],
   [/^too high for the glide \(energy band ([-\d.]+) at (\d+) km\): back to the gate for another try/, '能量太高，滑翔进场接不上（距跑道 $2 km 时能量带位置 $1）：飞回入口点再来一次'],
-  [/^autothrottle channel -> (AUTO|MAN)/, (m, v) => (v === 'AUTO' ? '油门交给自动油门：速度跟随制导' : '油门回到手动（= / -）')],
+  [/^autothrottle channel -> (AUTO|MAN)/, (m, v) => (v === 'AUTO' ? '油门交给自动油门：速度跟随制导' : '油门回到手动（↑ / ↓）')],
   // GNC
   [/^plan #(\d+) \((\w+)\) RWY(\d+): SCP (\d+) it, (\d+) ms, /, (m, a, k, r, it, ms) => `规划 #${a}（${KIND[k] || k}）RWY${r}：SCP ${it} 次迭代，${ms} ms，`],
   [/not converged/, '未收敛'],

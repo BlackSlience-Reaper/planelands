@@ -41,8 +41,20 @@ class WindModel:
         self.storm_turb = self.storm_gust = self.draft_target = 0.0
         self._st = self._sg = self._sd = 0.0
         self.draft = 0.0          # vertical wind (m/s, + up) above ~150 m AGL
+        self._ramp = None         # [seconds left, speed, direction, intensity]: the means moving to new values
 
-    def set(self, speed=None, dir_from=None, intensity=None, auto=None):
+    def set(self, speed=None, dir_from=None, intensity=None, auto=None, ramp=None):
+        """ramp [s]: the means move to the new values over that time (the weather turning) instead of
+        jumping there."""
+        if ramp is not None and float(ramp) > 0.0:
+            self._ramp = [float(ramp),
+                          self.base_speed if speed is None else float(np.clip(speed, 0.0, 60.0)),
+                          self.base_dir if dir_from is None else float(dir_from) % 360.0,
+                          self.base_int if intensity is None else float(np.clip(intensity, 0.0, 1.0))]
+            if auto is not None:
+                self.auto = bool(auto)
+            return
+        self._ramp = None
         if speed is not None:
             self.base_speed = float(np.clip(speed, 0.0, 60.0))
         if dir_from is not None:
@@ -61,6 +73,15 @@ class WindModel:
         self.draft_target = float(np.clip(draft, -12.0, 20.0))
 
     def _evolve(self, dt: float):
+        if self._ramp is not None:
+            r = self._ramp
+            k = min(1.0, dt / max(r[0], dt))
+            self.base_speed += (r[1] - self.base_speed) * k
+            self.base_dir = (self.base_dir + ((r[2] - self.base_dir + 180.0) % 360.0 - 180.0) * k) % 360.0
+            self.base_int += (r[3] - self.base_int) * k
+            r[0] -= dt
+            if r[0] <= 0.0:
+                self._ramp = None
         if not self.auto:
             self.speed, self.dir_from, self.intensity, self.draft = self.base_speed, self.base_dir, self.base_int, 0.0
             return

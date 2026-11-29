@@ -84,6 +84,7 @@ class ScpMpcGuidance(GuidanceBase):
         # the heading_deg direction (world.json ends[1]): the end assumed before any plan names one
         self.end_main = self.ends[str(ctx.world["runway"]["ends"][1])]
         self.only = None         # runway end pinned by the pilot (route with a chosen destination runway)
+        self.rw_req = None       # another landing runway of this map (retarget): sent with every plan request
         elev = ctx.world["runway"]["elevation"]
         self.pm = PlanningModel(ctx.tables, ctx.mass, ctx.S, ground_elev=elev)
         self.mpc = Mpc(self.pm)
@@ -111,6 +112,21 @@ class ScpMpcGuidance(GuidanceBase):
         self._reset_state()
 
     # ------------------------------------------------------------------ infrastructure
+    def retarget(self, world, home=True):
+        """Another landing runway on the same map (a diversion; home: back to the site's own).  The caller
+        resets the guidance afterwards."""
+        ctx = self.ctx
+        self.ends = runway_ends(world)
+        self.end_main = self.ends[str(world["runway"]["ends"][1])]
+        elev = world["runway"]["elevation"]
+        self.pm = PlanningModel(ctx.tables, ctx.mass, ctx.S, ground_elev=elev)
+        self.mpc = Mpc(self.pm)
+        self.rwy_elev = float(elev)
+        self.rw_req = None if home else dict(world["runway"])
+        self.only = None
+        if hasattr(self.planner, "cancel"):
+            self.planner.cancel()
+
     def _reset_state(self):
         self.phase = "PLAN"
         self.sub = ""
@@ -205,6 +221,8 @@ class ScpMpcGuidance(GuidanceBase):
                    reselect=bool(reselect))
         if self.only in self.ends:
             req["only"] = self.only
+        if self.rw_req is not None:
+            req["runway"] = self.rw_req
         if t < self.fault_scp_until:
             req["fault_scp"] = True
             warm = False

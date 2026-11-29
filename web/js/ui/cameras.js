@@ -8,6 +8,11 @@ export const CAMERA_LABELS = { chase: '追随', cockpit: '驾驶舱', tower: '�
 
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _e = new THREE.Euler();
 const ALIGN = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI / 2); // camera -Z -> model +X
+// flight-deck camera defaults: a wide field of view, the look tilted a little down so the window band fills most
+// of the picture and the top row of displays stays in it, and the seat run forward and raised from the design
+// eye point (as a pilot adjusts it for the approach): the windows open up and the view over the nose reaches
+// further down toward the runway, the posts take less of the picture
+export const COCKPIT_VIEW = { fov: 74, pitch: -0.07, seat: [0.09, 0.04, 0], maxFov: 100 };
 
 export class CameraRig {
   constructor(camera, dom, terrain, airport) {
@@ -26,6 +31,7 @@ export class CameraRig {
     this.smoothTarget = new THREE.Vector3();
     this.smoothHeading = 0;
     this.head = new THREE.Vector3();      // pilot's head offset in the cockpit (model frame)
+    this.seat = new THREE.Vector3().fromArray(COCKPIT_VIEW.seat);   // seat position against the design eye (model frame)
     this.headMotion = new HeadMotion();
     this.shake = 1;                        // head-motion gain: 0 off, 1 realistic, 2 exaggerated
     this._initInput();
@@ -82,7 +88,7 @@ export class CameraRig {
     if (this.mode === 'chase') this.dist = THREE.MathUtils.clamp(this.dist * k, 22, 6000);
     else if (this.mode === 'overview') this.dist = THREE.MathUtils.clamp(this.dist * k, 2000, 400000);
     else if (this.mode === 'free') this.free.speed = THREE.MathUtils.clamp(this.free.speed / k, 5, 20000);
-    else this.fov = THREE.MathUtils.clamp(this.fov * k, 0.5, 75);
+    else this.fov = THREE.MathUtils.clamp(this.fov * k, 0.5, this.mode === 'cockpit' ? COCKPIT_VIEW.maxFov : 75);
   }
 
   setMode(m) {
@@ -95,8 +101,8 @@ export class CameraRig {
     if (m === 'overview') { this.dist = Math.max(this.dist, 30000); this.pitch = 1.0; }
     if (m === 'chase' && this.dist > 6000) this.dist = 75;
     this.mode = m; this.flyPos = null;
-    this.fov = m === 'cockpit' ? 62 : (m === 'tower' || m === 'runway' ? 20 : this.baseFov);
-    if (m === 'cockpit') { this.lookYaw = 0; this.lookPitch = -0.12; this.head.set(0, 0, 0); this.headMotion.reset(); }
+    this.fov = m === 'cockpit' ? COCKPIT_VIEW.fov : (m === 'tower' || m === 'runway' ? 20 : this.baseFov);
+    if (m === 'cockpit') { this.lookYaw = 0; this.lookPitch = COCKPIT_VIEW.pitch; this.head.set(0, 0, 0); this.headMotion.reset(); }
   }
 
   _ground(p) {
@@ -135,7 +141,7 @@ export class CameraRig {
         // pilot head motion: load factors, manoeuvres, gusts / turbulence, buffet, runway (headmotion.js)
         const hm = this.headMotion.update(dt, target.st, target.eye, this.shake);
         this.head.copy(hm.offset);
-        _v.copy(target.eye).add(this.head).applyQuaternion(target.quat).add(tp);
+        _v.copy(target.eye).add(this.seat).add(this.head).applyQuaternion(target.quat).add(tp);
         cam.position.copy(_v);
         _q.setFromEuler(_e.set(this.lookPitch, this.lookYaw, 0, 'YXZ'));
         cam.quaternion.copy(target.quat).multiply(ALIGN).multiply(_q).multiply(_q2.setFromEuler(hm.rot));

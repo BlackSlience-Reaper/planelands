@@ -55,6 +55,25 @@ def set_context(ctx: _Ctx):
     _CTX = ctx
 
 
+_ALT = {}
+
+
+def _alt_ctx(base, rw):
+    """Planning context for another landing runway on the same map (a diversion, Simulator.divert): the
+    base context's tables and terrain, the runway ``rw`` (a dict like world["runway"]).  Cached per runway."""
+    key = (round(float(rw["center_en"][0])), round(float(rw["center_en"][1])), round(float(rw["heading_deg"]), 2))
+    c = _ALT.get(key)
+    if c is None:
+        world = {**base.world, "runway": rw}
+        model = PlanningModel(base.model.tab, base.model.m, base.model.S, ground_elev=rw["elevation"])
+        c = SimpleNamespace(world=world, ends=runway_ends(world), model=model, tfield=base.tfield,
+                            solver=ScpSolver(model, base.tfield))
+        if len(_ALT) > 8:
+            _ALT.clear()
+        _ALT[key] = c
+    return c
+
+
 def _nodes_for(tf):
     return int(np.clip(5 * round(tf / 7.5 / 5.0), 20, 45))
 
@@ -122,6 +141,8 @@ def plan(req: dict) -> dict:
     t_start = time.perf_counter()
     init_worker()
     ctx = _CTX
+    if req.get("runway") is not None:
+        ctx = _alt_ctx(ctx, req["runway"])
     only = req.get("only")
     if only in ctx.ends:
         # the destination runway was chosen by the pilot: every selection below (first plan, re-selection,
