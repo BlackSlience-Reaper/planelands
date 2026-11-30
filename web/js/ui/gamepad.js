@@ -178,7 +178,9 @@ export class GamepadInput {
     el.title = '手柄 / 摇杆设置';
     el.innerHTML = '<svg viewBox="0 0 24 24"><path d="M7 8h10a4 4 0 0 1 4 4.2l-.4 4.3a2.4 2.4 0 0 1-4.3 1.2L14.8 16H9.2l-1.5 1.7a2.4 2.4 0 0 1-4.3-1.2L3 12.2A4 4 0 0 1 7 8z"/><path d="M8 11v3M6.5 12.5h3"/><circle cx="16" cy="11.6" r=".6"/><circle cx="17.6" cy="13.2" r=".6"/></svg><span>手柄已连接</span>';
     el.addEventListener('click', () => this.open());
-    document.body.appendChild(el);
+    // (a cell of the top strip, just left of the flight-sim key)
+    const key = document.getElementById('btn-flightsim');
+    if (key) key.before(el); else document.body.appendChild(el);
   }
   _badge() {
     const n = this.known.size;

@@ -1,6 +1,7 @@
 // "Start position" editor: place the orbiter anywhere (map click / drag, distance + bearing,
 // altitude, heading, speed, flight-path angle) and start from there.  The backend answers a
 // debounced `spawn_check` with the energy-band reachability the guidance would plan with.
+import { strokeText } from './strokefont.js';
 const D2R = Math.PI / 180;
 const KEY = 'planelands.spawn.v1';
 const VIEW = 85000;                       // half-width of the placement map (m)
@@ -41,7 +42,7 @@ export class SpawnPanel {
       <div class="row"><label>航迹角</label><input type="range" data-k="gamma_deg" min="-25" max="5" step="0.5"><output data-o="gamma_deg"></output></div>
       <div class="note spawn-status">—</div>
       <div class="row btns">
-        <button class="accent" data-act="start" title="按上面的参数重置仿真">▶ 从这里开始</button>
+        <button class="accent" data-act="start" title="按上面的参数重置仿真">从这里开始</button>
         <button data-act="here" title="把飞机当前的位置、高度、航迹和马赫数填进来">取当前状态</button>
         <button data-act="defaults">默认值</button>
       </div>`;
@@ -180,7 +181,7 @@ export class SpawnPanel {
       if (m) extra.push(`马赫 ${m[1]} · 动压 ${m[2]} kPa · 迎角 ${m[3]}°`);
     }
     if (c.agl !== undefined) extra.push(`离地 ${(c.agl / 1000).toFixed(1)} km`);
-    for (const w of c.warnings || []) extra.push(`⚠ ${zhWarn(w)}`);
+    for (const w of c.warnings || []) extra.push(`注意：${zhWarn(w)}`);
     el.innerHTML = txt + (extra.length ? `<br><span class="dim">${extra.join('<br>')}</span>` : '');
   }
 
@@ -213,38 +214,37 @@ export class SpawnPanel {
     const g = this.g, W = this.cv.width, H = this.cv.height;
     if (!this.root.offsetParent) return;                    // tab hidden
     g.clearRect(0, 0, W, H);
-    g.fillStyle = '#0b1118'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#060a12'; g.fillRect(0, 0, W, H);
     const T = this.hud.terrain, img = this.hud.mapImg;
     if (img && T) {
       const [x0, y0] = this._toPx(-T.extent / 2, T.extent / 2), [x1] = this._toPx(T.extent / 2, 0);
-      g.globalAlpha = 0.9; g.drawImage(img, x0, y0, x1 - x0, x1 - x0); g.globalAlpha = 1;
+      g.globalAlpha = 0.62; g.drawImage(img, x0, y0, x1 - x0, x1 - x0); g.globalAlpha = 1;
     }
     const [cx, cy] = this._toPx(0, 0), s = Math.min(W, H) / (2 * VIEW);
     // range rings
-    g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 1; g.setLineDash([3, 5]);
-    g.font = '18px ui-monospace, monospace'; g.fillStyle = 'rgba(255,255,255,0.55)';
+    g.strokeStyle = 'rgba(162, 164, 166, 0.45)'; g.lineWidth = 1; g.setLineDash([3, 5]);
     for (let k = 20; k <= 80; k += 20) {
       g.beginPath(); g.arc(cx, cy, k * 1000 * s, 0, Math.PI * 2); g.stroke();
-      g.fillText(`${k}`, cx + 4, cy - k * 1000 * s + 18);
+      strokeText(g, `${k}`, cx + 5, cy - k * 1000 * s + 20, 17, '#a2a4a6', 'left', '400');
     }
     g.setLineDash([]);
     // runway
     const rw = this.world.runway, h = rw.heading_deg * D2R, L = rw.length;
     const a = this._toPx(-Math.sin(h) * L / 2, -Math.cos(h) * L / 2), b = this._toPx(Math.sin(h) * L / 2, Math.cos(h) * L / 2);
-    g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
-    g.fillStyle = '#fff'; g.font = '600 18px ui-monospace, monospace';
+    g.strokeStyle = '#f0f0ee'; g.lineWidth = 5; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke();
     // ends[1] lands along heading_deg from end a (KSC 33), ends[0] from end b
-    g.fillText(String(rw.ends[1]), a[0] - 30, a[1] + 20); g.fillText(String(rw.ends[0]), b[0] + 8, b[1] - 6);
+    strokeText(g, String(rw.ends[1]), a[0] - 30, a[1] + 20, 18, '#f0f0ee', 'left', '400');
+    strokeText(g, String(rw.ends[0]), b[0] + 8, b[1] - 6, 18, '#f0f0ee', 'left', '400');
     // current vehicle
     const v = this.vehicle;
     if (v && v.pos) {
       const [vx, vy] = this._toPx(v.pos[0], v.pos[1]);
-      g.fillStyle = 'rgba(110,220,255,0.9)'; g.beginPath(); g.arc(vx, vy, 5, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = '#f0f0ee'; g.lineWidth = 2; g.beginPath(); g.arc(vx, vy, 5, 0, Math.PI * 2); g.stroke();
     }
     // spawn marker + heading arrow
     const [e0, n0] = this._en(), [px, py] = this._toPx(e0, n0);
     const c = this.check;
-    const col = !c ? '#ffb547' : !c.reachable ? '#ff5d5d' : c.level ? '#ffb547' : '#3dff6e';
+    const col = !c ? '#a2a4a6' : !c.reachable ? '#ff3b30' : c.level ? '#ffe04a' : '#3dff6e';     // unchecked / warning / caution / normal
     let hd = this.p.heading_mode === 'runway' ? Math.atan2(-e0, -n0) : this.p.heading_deg * D2R;
     if (this.p.heading_mode === 'runway' && Math.hypot(e0, n0) < 1) hd = 0;
     const len = 46, ex = px + Math.sin(hd) * len, ey = py - Math.cos(hd) * len;
@@ -253,10 +253,9 @@ export class SpawnPanel {
     g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex + Math.sin(a1) * ah, ey - Math.cos(a1) * ah);
     g.moveTo(ex, ey); g.lineTo(ex + Math.sin(a2) * ah, ey - Math.cos(a2) * ah); g.stroke();
     g.fillStyle = col; g.beginPath(); g.arc(px, py, 8, 0, Math.PI * 2); g.fill();
-    g.strokeStyle = '#000'; g.lineWidth = 1.5; g.stroke();
-    g.fillStyle = '#fff'; g.font = '600 20px ui-monospace, monospace';
-    const lbl = `${this.p.alt_km.toFixed(1)} km`;
-    g.fillText(lbl, px + 12, py + (ey > py ? -12 : 26));
+    g.strokeStyle = '#060a12'; g.lineWidth = 1.5; g.stroke();
+    const lbl = `${this.p.alt_km.toFixed(1)} KM`;
+    strokeText(g, lbl, px + 12, py + (ey > py ? -12 : 26), 20, '#f0f0ee', 'left', '400', 'alphabetic', 3);
     // chosen runway end highlight
     if (c && c.reachable) {
       const P = c.rwy === String(rw.ends[1]) ? a : b;

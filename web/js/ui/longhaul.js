@@ -109,7 +109,7 @@ function fitView(pts, S, margin = 1.16, minR = 900e3) {
 const arc = (a, b, n = 72) => Array.from({ length: n + 1 }, (_, i) => gcInterp(a, b, i / n));
 
 function label(g, s, x, y, col, right) {
-  g.font = '600 11px sans-serif'; g.textAlign = right ? 'left' : 'right';
+  g.font = '500 11px Bahnschrift, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif'; g.textAlign = right ? 'left' : 'right';
   g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.75)'; g.strokeText(s, x + (right ? 8 : -8), y + 4);
   g.fillStyle = col; g.fillText(s, x + (right ? 8 : -8), y + 4);
 }
@@ -119,7 +119,7 @@ function label(g, s, x, y, col, right) {
 export function drawRouteMap(cv, S, k, plans, sel, cache) {
   const g = cv.getContext('2d');
   g.setTransform(1, 0, 0, 1, 0, 0);
-  g.fillStyle = '#0e1e2f'; g.fillRect(0, 0, cv.width, cv.height);
+  g.fillStyle = '#060a12'; g.fillRect(0, 0, cv.width, cv.height);
   if (!plans || !plans.length) return;
   const pts = plans.flatMap((p) => arc(p.from_ll, p.to_ll, 24));
   const key = plans.map((p) => p.route).join(',') + '|' + cv.width;
@@ -135,13 +135,13 @@ export function drawRouteMap(cv, S, k, plans, sel, cache) {
   for (const on of [false, true]) {
     for (const p of plans) {
       if ((p.route === sel) !== on) continue;
-      g.strokeStyle = on ? '#ffb547' : 'rgba(255,255,255,0.35)'; g.lineWidth = on ? 2.2 : 1.2; g.setLineDash(on ? [] : [4, 4]);
+      g.strokeStyle = on ? '#ff4cf5' : 'rgba(162,164,166,0.5)'; g.lineWidth = on ? 2 : 1.2; g.setLineDash(on ? [] : [4, 4]);
       g.beginPath(); arc(p.from_ll, p.to_ll).forEach((ll, i) => { const [x, y] = P(ll); if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.stroke();
       g.setLineDash([]);
       if (on) {
         // direction: a chevron in the middle
         const [x1, y1] = P(gcInterp(p.from_ll, p.to_ll, 0.48)), [x2, y2] = P(gcInterp(p.from_ll, p.to_ll, 0.52)), a = Math.atan2(y2 - y1, x2 - x1);
-        g.fillStyle = '#ffb547'; g.beginPath(); g.moveTo(x2 + Math.cos(a) * 5, y2 + Math.sin(a) * 5);
+        g.fillStyle = '#ff4cf5'; g.beginPath(); g.moveTo(x2 + Math.cos(a) * 5, y2 + Math.sin(a) * 5);
         g.lineTo(x2 + Math.cos(a + 2.5) * 6, y2 + Math.sin(a + 2.5) * 6); g.lineTo(x2 + Math.cos(a - 2.5) * 6, y2 + Math.sin(a - 2.5) * 6); g.fill();
       }
       for (const [id, ll, name] of [[p.from, p.from_ll, p.from_zh], [p.to, p.to_ll, p.to_zh]]) {
@@ -153,9 +153,9 @@ export function drawRouteMap(cv, S, k, plans, sel, cache) {
   // two sites close together (Shanghai and Tokyo): the western one's name to the left, the other's to the right
   for (const a of pts2) for (const b of pts2) if (a !== b && a.x <= b.x && b.x - a.x < 90 && Math.abs(a.y - b.y) < 16) { a.right = false; b.right = true; }
   for (const e of pts2) {
-    g.beginPath(); g.arc(e.x, e.y, e.on ? 4 : 3, 0, 2 * Math.PI); g.fillStyle = e.on ? '#ffb547' : 'rgba(255,255,255,0.8)'; g.fill();
+    g.beginPath(); g.arc(e.x, e.y, e.on ? 4 : 3, 0, 2 * Math.PI); g.fillStyle = e.on ? '#45e0ff' : 'rgba(240,240,238,0.8)'; g.fill();
     g.strokeStyle = 'rgba(0,0,0,0.6)'; g.lineWidth = 1; g.stroke();
-    label(g, e.name, e.x, e.y, e.on ? '#ffd08a' : 'rgba(255,255,255,0.85)', e.right);
+    label(g, e.name, e.x, e.y, e.on ? '#45e0ff' : 'rgba(240,240,238,0.85)', e.right);
   }
 }
 
@@ -295,32 +295,32 @@ class CrossingScreen {
     if (!this._img && this.mask !== undefined) this._img = v.ground(this.mask);
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, this.cv.width, this.cv.height);
-    if (this._img) g.drawImage(this._img, 0, 0); else { g.fillStyle = '#0e1e2f'; g.fillRect(0, 0, this.cv.width, this.cv.height); }
+    if (this._img) g.drawImage(this._img, 0, 0); else { g.fillStyle = '#060a12'; g.fillRect(0, 0, this.cv.width, this.cv.height); }
     const line = (pts, col, w, dash = []) => {
       g.strokeStyle = col; g.lineWidth = w * k; g.setLineDash(dash.map((d) => d * k)); g.beginPath();
       pts.forEach((ll, i) => { const [x, y] = v.xy(ll); if (i) g.lineTo(x, y); else g.moveTo(x, y); }); g.stroke(); g.setLineDash([]);
     };
     const cr = this.s.cruise, i = Math.round(f * (this.cpath.length - 1));
-    line(this.path, 'rgba(255,255,255,0.35)', 1.2, [4, 4]);
+    line(this.path, '#ff4cf5', 1.4, [5, 4]);
     // flown: leg 1 (the origin to the exit point), then the cruise so far
-    line([this.s.from_ll, cr.exit], '#ffb547', 2.4);
-    line(this.cpath.slice(0, i + 1), '#ffb547', 2.4);
+    line([this.s.from_ll, cr.exit], '#f0f0ee', 2);
+    line(this.cpath.slice(0, i + 1), '#f0f0ee', 2);
     // the refuelling points
     for (const r of cr.refuels) {
       const [x, y] = v.xy(gcInterp(cr.exit, cr.entry, r.f));
-      g.beginPath(); g.arc(x, y, 2.2 * k, 0, 2 * Math.PI); g.fillStyle = r.f <= f ? '#59d2ff' : 'rgba(89,210,255,0.35)'; g.fill();
+      g.beginPath(); g.arc(x, y, 2.2 * k, 0, 2 * Math.PI); g.fillStyle = r.f <= f ? '#45e0ff' : 'rgba(69,224,255,0.35)'; g.fill();
     }
     for (const [ll, name] of [[this.s.from_ll, this.s.from_zh], [this.s.to_ll, this.s.to_zh]]) {
       const [x, y] = v.xy(ll);
-      g.beginPath(); g.arc(x, y, 4 * k, 0, 2 * Math.PI); g.fillStyle = '#fff'; g.fill();
-      g.setTransform(k, 0, 0, k, 0, 0); label(g, name, x / k, y / k, '#fff', x < this.cv.width * 0.6); g.setTransform(1, 0, 0, 1, 0, 0);
+      g.beginPath(); g.arc(x, y, 4 * k, 0, 2 * Math.PI); g.fillStyle = '#f0f0ee'; g.fill();
+      g.setTransform(k, 0, 0, k, 0, 0); label(g, name, x / k, y / k, '#f0f0ee', x < this.cv.width * 0.6); g.setTransform(1, 0, 0, 1, 0, 0);
     }
     // the orbiter: a chevron along the course
     const p = gcInterp(cr.exit, cr.entry, f), q = gcInterp(cr.exit, cr.entry, Math.min(1, f + 0.01));
     const [x, y] = v.xy(p), [x2, y2] = v.xy(f < 0.99 ? q : cr.entry);
     const a = f < 0.99 ? Math.atan2(y2 - y, x2 - x) : this._a ?? 0; this._a = a;
     g.save(); g.translate(x, y); g.rotate(a); g.scale(k, k);
-    g.fillStyle = '#ffd08a'; g.strokeStyle = 'rgba(0,0,0,0.7)'; g.lineWidth = 1.2;
+    g.fillStyle = '#060a12'; g.strokeStyle = '#f0f0ee'; g.lineWidth = 1.5;
     g.beginPath(); g.moveTo(9, 0); g.lineTo(-6, -6); g.lineTo(-3, 0); g.lineTo(-6, 6); g.closePath(); g.stroke(); g.fill();
     g.restore();
   }

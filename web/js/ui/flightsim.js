@@ -17,7 +17,10 @@
 import { airportRunway } from '../world/airport.js';
 import { drawDebrief } from './debrief.js';
 import { reachHas } from './hud.js';
+import { strokeText } from './strokefont.js';
 import { drawRouteMap, routeButtons, routeInfo as lhRouteInfo, fmtH, fmtKm } from './longhaul.js';
+// canvas faces: the UI face for Chinese captions, the avionics stroke font for numbers (ui/strokefont.js)
+const UIF = 'Bahnschrift, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrap180 = (a) => ((a + 180) % 360 + 360) % 360 - 180;
@@ -993,41 +996,40 @@ export class FlightSim {
       g.fillStyle = 'rgba(6, 12, 20, 0.28)'; g.fillRect(0, 0, S, S);
     }
     // range rings
-    g.strokeStyle = 'rgba(255,255,255,0.13)'; g.lineWidth = 1; g.fillStyle = 'rgba(255,255,255,0.4)'; g.font = '9px sans-serif'; g.textAlign = 'left';
-    for (const km of [25, 50, 75, 100]) {
-      g.beginPath(); g.arc(X(0), Y(0), km * 1000 / ext * S, 0, 2 * Math.PI); g.stroke();
-      if (km < 100) g.fillText(`${km} km`, X(0) + 3, Y(km * 1000) - 2);
-    }
+    g.strokeStyle = 'rgba(162,164,166,0.3)'; g.lineWidth = 1; g.setLineDash([2, 4]);
+    for (const km of [25, 50, 75, 100]) { g.beginPath(); g.arc(X(0), Y(0), km * 1000 / ext * S, 0, 2 * Math.PI); g.stroke(); }
+    g.setLineDash([]);
+    for (const km of [25, 50, 75]) strokeText(g, `${km} KM`, X(0) + 3, Y(km * 1000) - 3, 9, '#a2a4a6', 'left', '400', 'alphabetic', 2);
     const jet = this.kind === 'jet';
     const dep = this._dep(), gm = jet ? null : this._geom(dep), c = this._check && this._check.key === this._routeKey() ? this._check : null;
     if (jet) this._mapJet(g, X, Y, S, ext);
     // route: departure -> heading alignment cone -> runway
     if (gm) {
-      g.strokeStyle = '#ffb547'; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(X(gm.e), Y(gm.n));
+      g.strokeStyle = '#ff4cf5'; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath(); g.moveTo(X(gm.e), Y(gm.n));
       if (c && c.hac_c) g.lineTo(X(c.hac_c[0]), Y(c.hac_c[1]));
       g.lineTo(X(0), Y(0)); g.stroke(); g.setLineDash([]);
       if (c && c.hac_c) { g.beginPath(); g.arc(X(c.hac_c[0]), Y(c.hac_c[1]), Math.max(2.5, c.hac_r / ext * S), 0, 2 * Math.PI); g.stroke(); }
     }
     // runway (drawn longer than to scale, or it would be 6 px)
     const hd = (this.world?.runway?.heading_deg ?? 0) * D2R, L = 7;
-    g.strokeStyle = '#fff'; g.lineWidth = 2.5; g.beginPath();
+    g.strokeStyle = '#f0f0ee'; g.lineWidth = 2.5; g.beginPath();
     g.moveTo(X(0) - Math.sin(hd) * L, Y(0) + Math.cos(hd) * L); g.lineTo(X(0) + Math.sin(hd) * L, Y(0) - Math.cos(hd) * L); g.stroke();
     // places
-    g.font = '600 10.5px sans-serif';
+    g.font = `500 11px ${UIF}`;
     for (const d of (jet ? [] : this.deps)) {
       const p = this._geom(d); if (!p) continue;
       const on = d.id === this.from, hov = d.id === this._hover;
       g.beginPath(); g.arc(X(p.e), Y(p.n), on ? 4.5 : 3, 0, 2 * Math.PI);
-      g.fillStyle = on ? '#ffb547' : hov ? '#fff' : 'rgba(255,255,255,0.75)'; g.fill();
-      g.strokeStyle = 'rgba(0,0,0,0.6)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = on ? '#45e0ff' : hov ? '#f0f0ee' : 'rgba(240,240,238,0.75)'; g.fill();
+      g.strokeStyle = 'rgba(0,0,0,0.7)'; g.lineWidth = 1; g.stroke();
       if (on || hov) {
         const name = d.id === 'pick' ? '自选位置' : d.name, right = X(p.e) < S * 0.6;
         g.textAlign = right ? 'left' : 'right';
         g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.7)'; g.strokeText(name, X(p.e) + (right ? 8 : -8), Y(p.n) + 3.5);
-        g.fillStyle = on ? '#ffd08a' : '#fff'; g.fillText(name, X(p.e) + (right ? 8 : -8), Y(p.n) + 3.5);
+        g.fillStyle = on ? '#45e0ff' : '#f0f0ee'; g.fillText(name, X(p.e) + (right ? 8 : -8), Y(p.n) + 3.5);
       }
     }
-    g.fillStyle = 'rgba(255,255,255,0.55)'; g.font = '9px sans-serif'; g.textAlign = 'right'; g.fillText('北 ↑', S - 5, 12);
+    g.fillStyle = 'rgba(6,10,18,0.75)'; g.fillRect(S - 20, 4, 16, 16); strokeText(g, 'N', S - 12, 17, 11, '#f0f0ee', 'center', '400');
   }
 
   // ------------------------------------------------------------------ session
@@ -1401,8 +1403,8 @@ export class FlightSim {
     const x0 = 236, y0 = 20, hh = 78, p = st.pw, e = p.eng, n1 = clamp(e.n.reduce((s, v) => s + v, 0) / e.n.length / 100, 0, 1);
     const autoT = manual && st.axis?.thr === 'AUTO';
     text(autoT ? '油门 自动' : '油门', x0 + 7, 9, autoT ? c.FDc : c.DIM, 9.5);
-    g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(x0, y0, 14, hh);
-    g.fillStyle = 'rgba(238,244,250,0.75)'; g.fillRect(x0, y0 + hh * (1 - n1), 14, hh * n1);
+    g.fillStyle = '#060a12'; g.fillRect(x0, y0, 14, hh);
+    g.fillStyle = 'rgba(240,240,238,0.8)'; g.fillRect(x0, y0 + hh * (1 - n1), 14, hh * n1);
     g.strokeStyle = c.DIM; g.lineWidth = 1; g.strokeRect(x0 + 0.5, y0 + 0.5, 13, hh - 1);
     if (manual && !autoT) { const yy = y0 + hh * (1 - clamp(p.lever ?? 0, 0, 1)); g.strokeStyle = c.CMDc; g.lineWidth = 2.2; g.beginPath(); g.moveTo(x0 - 4, yy); g.lineTo(x0 + 18, yy); g.stroke(); }
     const ft = st.fd?.throttle;
@@ -1435,26 +1437,27 @@ export class FlightSim {
   _mapJet(g, X, Y, S, ext) {
     const c = this._pwc && this._pwc.key === this._routeKey() ? this._pwc : null;
     if (c && !c.error) {
-      g.strokeStyle = '#ffb547'; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath();
+      g.strokeStyle = '#ff4cf5'; g.lineWidth = 1.5; g.setLineDash([5, 4]); g.beginPath();
       g.moveTo(X(c.start[0]), Y(c.start[1])); g.lineTo(X(c.gate[0]), Y(c.gate[1])); g.lineTo(X(0), Y(0)); g.stroke(); g.setLineDash([]);
-      g.fillStyle = '#ffb547'; g.beginPath(); g.arc(X(c.gate[0]), Y(c.gate[1]), 3, 0, 2 * Math.PI); g.fill();
+      g.strokeStyle = '#ff4cf5'; g.lineWidth = 1.4; const gx = X(c.gate[0]), gy = Y(c.gate[1]);
+      g.beginPath(); g.moveTo(gx, gy - 4); g.lineTo(gx + 4, gy); g.lineTo(gx, gy + 4); g.lineTo(gx - 4, gy); g.closePath(); g.stroke();
     }
-    g.font = '600 10.5px sans-serif';
+    g.font = `500 11px ${UIF}`;
     for (const a of this.airports) {
       const r = a.rw; if (!r) continue;
       const on = a.id === this.jfrom, hd = r.heading_deg * D2R, L = Math.max(5, r.length / ext * S * 1.6);
       const x = X(r.center_en[0]), y = Y(r.center_en[1]);
       g.strokeStyle = 'rgba(0,0,0,0.7)'; g.lineWidth = on ? 5.5 : 4.5; g.beginPath();
       g.moveTo(x - Math.sin(hd) * L, y + Math.cos(hd) * L); g.lineTo(x + Math.sin(hd) * L, y - Math.cos(hd) * L); g.stroke();
-      g.strokeStyle = on ? '#ffb547' : 'rgba(255,255,255,0.85)'; g.lineWidth = on ? 3 : 2; g.beginPath();
+      g.strokeStyle = on ? '#45e0ff' : 'rgba(240,240,238,0.85)'; g.lineWidth = on ? 3 : 2; g.beginPath();
       g.moveTo(x - Math.sin(hd) * L, y + Math.cos(hd) * L); g.lineTo(x + Math.sin(hd) * L, y - Math.cos(hd) * L); g.stroke();
       const right = x < S * 0.6;
       g.textAlign = right ? 'left' : 'right';
       g.lineWidth = 3; g.strokeStyle = 'rgba(0,0,0,0.7)'; g.strokeText(a.name_zh, x + (right ? 9 : -9), y + 3.5);
-      g.fillStyle = on ? '#ffd08a' : 'rgba(255,255,255,0.85)'; g.fillText(a.name_zh, x + (right ? 9 : -9), y + 3.5);
+      g.fillStyle = on ? '#45e0ff' : 'rgba(240,240,238,0.85)'; g.fillText(a.name_zh, x + (right ? 9 : -9), y + 3.5);
     }
     if (this.jfrom === 'local') {
-      g.strokeStyle = '#ffb547'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(0), Y(0), 9, 0, 2 * Math.PI); g.stroke();
+      g.strokeStyle = '#45e0ff'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(0), Y(0), 9, 0, 2 * Math.PI); g.stroke();
     }
   }
 
@@ -1648,9 +1651,9 @@ export class FlightSim {
     g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, W);
     const sx = 26 / c.y_lim * 0.5, sy = 30 / Math.max(c.x_lim[1], -c.x_lim[0]) * 0.5;
     const X = (y) => W / 2 + y * sx, Y = (x) => W / 2 - x * sy;
-    g.strokeStyle = 'rgba(160,190,220,0.22)'; g.lineWidth = 1;
+    g.strokeStyle = 'rgba(44,56,70,0.9)'; g.lineWidth = 1;
     g.beginPath(); g.moveTo(W / 2, 6); g.lineTo(W / 2, W - 6); g.moveTo(6, W / 2); g.lineTo(W - 6, W / 2); g.stroke();
-    g.strokeStyle = c.state === 'ok' ? 'rgba(108,240,160,0.8)' : '#ff6b5a'; g.lineWidth = 1.5;
+    g.strokeStyle = c.state === 'ok' ? 'rgba(162,164,166,0.8)' : '#ff3b30'; g.lineWidth = 1.2;
     g.strokeRect(X(-c.y_lim), Y(c.x_lim[1]), X(c.y_lim) - X(-c.y_lim), Y(c.x_lim[0]) - Y(c.x_lim[1]));
     const px = Math.max(5, Math.min(W - 5, X(c.y))), py = Math.max(5, Math.min(W - 5, Y(c.x)));
     // where the open valves are taking it: an arrow 20 s long
@@ -1664,13 +1667,15 @@ export class FlightSim {
         const dl = Math.hypot(dx, dy) || 1, ml = Math.max(dl, 14);
         dx *= ml / dl; dy *= ml / dl;
         const ex = Math.max(4, Math.min(W - 4, px + dx)), ey = Math.max(4, Math.min(W - 4, py + dy));
-        g.strokeStyle = '#ffb547'; g.lineWidth = 1.8; g.beginPath(); g.moveTo(px, py); g.lineTo(ex, ey); g.stroke();
+        g.strokeStyle = '#ffae1a'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(px, py); g.lineTo(ex, ey); g.stroke();
         const an = Math.atan2(ey - py, ex - px);
-        g.fillStyle = '#ffb547'; g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex - 6 * Math.cos(an - 0.5), ey - 6 * Math.sin(an - 0.5)); g.lineTo(ex - 6 * Math.cos(an + 0.5), ey - 6 * Math.sin(an + 0.5)); g.closePath(); g.fill();
+        g.fillStyle = '#ffae1a'; g.beginPath(); g.moveTo(ex, ey); g.lineTo(ex - 6 * Math.cos(an - 0.5), ey - 6 * Math.sin(an - 0.5)); g.lineTo(ex - 6 * Math.cos(an + 0.5), ey - 6 * Math.sin(an + 0.5)); g.closePath(); g.fill();
       }
     }
-    g.fillStyle = c.state === 'ok' ? '#6cf0a0' : '#ff6b5a'; g.beginPath(); g.arc(px, py, 4.5, 0, Math.PI * 2); g.fill();
-    g.fillStyle = 'rgba(160,190,220,0.6)'; g.font = '500 9px sans-serif'; g.textAlign = 'center'; g.fillText('机头', W / 2, 10);
+    // the CG: white diamond (green inside the limits, red outside)
+    g.fillStyle = c.state === 'ok' ? '#3dff6e' : '#ff3b30'; g.strokeStyle = '#000'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(px, py - 5); g.lineTo(px + 5, py); g.lineTo(px, py + 5); g.lineTo(px - 5, py); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = '#a2a4a6'; g.font = `400 9px ${UIF}`; g.textAlign = 'center'; g.fillText('机头', W / 2, 10);
   }
 
   /** the airframe part by part (st.inc.parts): a plan view coloured by health, burning parts flicker; the list
@@ -1683,8 +1688,8 @@ export class FlightSim {
     this._partsKey = key; this._partsBlink = blink;
     const g = this.el.parts.getContext('2d'), k = this.fdDpr, W = 84, H = 112;
     g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, W, H);
-    const col = (id) => (fires.has(id) && blink ? '#ff9a2e' : P[id] <= 0 ? '#3a3f46' : P[id] < 40 ? '#ff5a46' : P[id] < 75 ? '#ffcf5a' : 'rgba(108,240,160,0.62)');
-    const poly = (id, pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fillStyle = col(id); g.fill(); g.strokeStyle = 'rgba(8,12,18,0.85)'; g.lineWidth = 1; g.stroke(); };
+    const col = (id) => (fires.has(id) && blink ? '#ff9a2e' : P[id] <= 0 ? '#2c3846' : P[id] < 40 ? '#ff3b30' : P[id] < 75 ? '#ffe04a' : 'rgba(61,255,110,0.5)');
+    const poly = (id, pts) => { g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fillStyle = col(id); g.fill(); g.strokeStyle = '#060a12'; g.lineWidth = 1; g.stroke(); };
     const cx = W / 2;
     poly('wing_l', [[cx - 7, 44], [cx - 7, 88], [cx - 38, 88], [cx - 34, 76]]);
     poly('wing_r', [[cx + 7, 44], [cx + 7, 88], [cx + 38, 88], [cx + 34, 76]]);
@@ -1693,7 +1698,7 @@ export class FlightSim {
     poly('aft', [[cx - 9, 80], [cx + 9, 80], [cx + 8, 100], [cx - 8, 100]]);
     poly('tail', [[cx - 2, 78], [cx + 2, 78], [cx + 2.5, 108], [cx - 2.5, 108]]);
     for (const [id, x, y] of [['gear_n', cx, 20], ['gear_l', cx - 15, 74], ['gear_r', cx + 15, 74]]) {
-      g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2); g.fillStyle = col(id); g.fill(); g.strokeStyle = 'rgba(8,12,18,0.9)'; g.lineWidth = 1.2; g.stroke();
+      g.beginPath(); g.arc(x, y, 3.6, 0, Math.PI * 2); g.fillStyle = col(id); g.fill(); g.strokeStyle = '#060a12'; g.lineWidth = 1.2; g.stroke();
     }
     const [wp, wh] = worstPart(inc);
     const tx = fires.size ? '起火' : wh >= 99.5 ? '完好' : `${PART[wp]} ${Math.round(wh)}%`;
@@ -2039,9 +2044,12 @@ export class FlightSim {
     g.setTransform(k, 0, 0, k, 0, 0);
     g.clearRect(0, 0, 344, 118);
     const a = st.air || {}, fd = st.fd || {}, cmd = st.cmd || {}, w = st.warn || {};
-    const FDc = '#ffb547', CMDc = '#59d2ff', ACT = '#eef4fa', DIM = 'rgba(160,190,220,0.45)';
+    const FDc = '#ffae1a', CMDc = '#45e0ff', ACT = '#f0f0ee', DIM = '#a2a4a6';
     g.lineCap = 'round'; g.textBaseline = 'middle';
-    const text = (s, x, y, col = DIM, size = 10, align = 'center', wt = 500) => { g.font = `${wt} ${size}px "JetBrains Mono", Consolas, monospace`; g.fillStyle = col; g.textAlign = align; g.fillText(s, x, y); };
+    const text = (s, x, y, col = DIM, size = 10, align = 'center', wt = 500) => {
+      if (/^[\x20-\x7e°%·]*$/.test(s)) { strokeText(g, s, x, y, size * 1.12, col, align, wt >= 600 ? '700' : '400', 'middle'); return; }
+      g.font = `${wt} ${size}px ${UIF}`; g.fillStyle = col; g.textAlign = align; g.fillText(s, x, y);
+    };
     // lightning: the flight-director display is lost (no amber marks); a channel the autopilot holds is flown
     // onto the amber mark for the pilot, so it gets no cyan mark of its own: its title says AUTO instead
     const ax = st.axis || {}, fdLost = !!st.inc?.fd_lost;
@@ -2055,7 +2063,7 @@ export class FlightSim {
       text(autoA ? '迎角 α 自动' : '迎角 α', x0 + 4, 9, autoA ? FDc : DIM, 9.5);
       g.strokeStyle = DIM; g.lineWidth = 1; g.beginPath(); g.moveTo(x0, yc - half); g.lineTo(x0, yc + half); g.stroke();
       if (w.valid && isFinite(w.alpha_stall) && w.alpha_stall - al < span) {         // lift maximum and beyond
-        g.strokeStyle = '#ff6b5a'; g.lineWidth = 4; g.beginPath(); g.moveTo(x0 + 3, y(w.alpha_stall)); g.lineTo(x0 + 3, yc - half); g.stroke();
+        g.strokeStyle = '#ff3b30'; g.lineWidth = 4; g.beginPath(); g.moveTo(x0 + 3, y(w.alpha_stall)); g.lineTo(x0 + 3, yc - half); g.stroke();
       }
       g.lineWidth = 1; g.strokeStyle = DIM;
       for (let v = Math.ceil(al - span); v <= al + span; v++) {
@@ -2105,8 +2113,8 @@ export class FlightSim {
     else {
       const x0 = 236, y0 = 20, hh = 78, sb = clamp((st.surf?.speedbrake ?? 0) / SB_MAX, 0, 1);
       text(autoS ? '减速板 自动' : '减速板', x0 + 7, 9, autoS ? FDc : DIM, 9.5);
-      g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(x0, y0, 14, hh);
-      g.fillStyle = 'rgba(238,244,250,0.75)'; g.fillRect(x0, y0 + hh * (1 - sb), 14, hh * sb);
+      g.fillStyle = '#060a12'; g.fillRect(x0, y0, 14, hh);
+      g.fillStyle = 'rgba(240,240,238,0.8)'; g.fillRect(x0, y0 + hh * (1 - sb), 14, hh * sb);
       g.strokeStyle = DIM; g.lineWidth = 1; g.strokeRect(x0 + 0.5, y0 + 0.5, 13, hh - 1);
       if (manual && !autoS) { const yy = y0 + hh * (1 - clamp(inp.sb ?? 0, 0, 1)); g.strokeStyle = CMDc; g.lineWidth = 2.2; g.beginPath(); g.moveTo(x0 - 4, yy); g.lineTo(x0 + 18, yy); g.stroke(); }
       if (isFinite(fd.speedbrake) && !fdLost) {
@@ -2124,13 +2132,13 @@ export class FlightSim {
       const px = cx + clamp(inp.roll ?? 0, -1, 1) * (s - 5), py = cy + clamp(inp.pitch ?? 0, -1, 1) * (s - 5);
       g.fillStyle = manual ? CMDc : DIM; g.beginPath(); g.arc(px, py, 4.5, 0, Math.PI * 2); g.fill();
       const yw = clamp(inp.yaw ?? 0, -1, 1);
-      g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(cx - s, cy + s + 6, 2 * s, 5);
+      g.fillStyle = '#060a12'; g.fillRect(cx - s, cy + s + 6, 2 * s, 5); g.strokeStyle = 'rgba(44,56,70,0.9)'; g.strokeRect(cx - s + 0.5, cy + s + 6.5, 2 * s - 1, 4);
       g.fillStyle = manual ? CMDc : DIM; g.fillRect(cx + Math.min(0, yw) * s, cy + s + 6, Math.abs(yw) * s || 1, 5);
       text('舵', cx, 110, DIM, 9.5);
     }
     if (fdLost) {
-      g.fillStyle = 'rgba(8,10,14,0.75)'; g.fillRect(96, 26, 104, 18);
-      text('飞行指引失效', 148, 35, '#ff6b5a', 11, 'center', 700);
+      g.fillStyle = '#060a12'; g.fillRect(96, 26, 104, 18); g.strokeStyle = '#ff3b30'; g.lineWidth = 1; g.strokeRect(96.5, 26.5, 103, 17);
+      text('飞行指引失效', 148, 35, '#ff3b30', 11, 'center', 700);
     }
   }
 

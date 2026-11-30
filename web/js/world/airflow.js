@@ -855,7 +855,7 @@ export class AirflowViz {
     if (!this.active) return;
     const pad = { l: 34, r: 8, t: 8, b: 16 };
     const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
-    g.font = '10px ui-monospace, monospace';
+    g.font = '10.5px Bahnschrift, "Microsoft YaHei UI", "PingFang SC", sans-serif';
     g.strokeStyle = 'rgba(255,255,255,0.18)'; g.lineWidth = 1;
     g.fillStyle = 'rgba(255,255,255,0.55)';
     const line = (pts, col, wid = 1.6) => {

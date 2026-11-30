@@ -31,7 +31,7 @@
 </div>
 
 <header id="topbar">
-  <div class="brand"><span class="logo">◢◣</span> PLANELANDS <span class="dim">/ Orbiter Autoland</span></div>
+  <div class="brand">PLANELANDS <span class="dim">ORBITER AUTOLAND</span></div>
   <div class="pills">
     <span class="pill" id="pill-link"><i></i><b>后端</b><em>连接中</em></span>
     <span class="pill" id="pill-status"><b>状态</b><em>—</em></span>
@@ -40,7 +40,7 @@
     <span class="pill" id="pill-time"><b>T+</b><em>0.0 s</em></span>
     <span class="pill" id="pill-fps"><b>FPS</b><em>—</em></span>
   </div>
-  <button id="btn-flightsim" title="手动驾驶：选场景和环境，跟着飞行指引把航天飞机飞回跑道">✈ 模拟飞行</button>
+  <button id="btn-flightsim" title="手动驾驶：选场景和环境，跟着飞行指引把航天飞机飞回跑道">模拟飞行</button>
   <!-- mobile: always-visible key readouts (mirrored from the flight panel) -->
   <div id="mstrip">
     <div><label>高度</label><b data-m="alt">—</b><small>m</small></div>
@@ -108,14 +108,14 @@
   </div>
   <section data-pane="sim" class="on">
     <div class="row btns">
-      <button id="btn-reset" class="accent" title="随机空中位置、速度与航向">⟳ 随机放置</button>
-      <button id="btn-pause">❚❚ 暂停</button>
+      <button id="btn-reset" class="accent" title="随机空中位置、速度与航向">随机放置</button>
+      <button id="btn-pause">暂停</button>
       <button id="btn-final" title="RWY33 短五边：入口前 1 km、离地约 65 m / 135 m/s，并入内下滑道、最终拉平、接地、减速伞与滑跑">短五边演示</button>
     </div>
     <div class="row"><label>时间倍率</label><input type="range" id="ts" min="0" max="5" step="1" value="1"><output id="ts-o">1×</output></div>
     <div class="row seg" id="mode-seg"><label>控制模式</label>
       <button data-mode="AUTO" class="on">自动 AUTO</button><button data-mode="MANUAL">手动 CSS</button></div>
-    <div class="row btns"><button id="btn-pad" title="手柄 / 飞行摇杆：轴和按钮的分配、死区、响应曲线">🎮 手柄 / 摇杆设置</button></div>
+    <div class="row btns"><button id="btn-pad" title="手柄 / 飞行摇杆：轴和按钮的分配、死区、响应曲线">手柄 / 摇杆设置</button></div>
     <div id="adjust-panel"></div>
     <h3 class="subh">环境与显示</h3>
     <div class="row"><label>风速</label><input type="range" id="wind" min="0" max="30" step="0.5" value="6"><output id="wind-o">6 m/s</output></div>
@@ -135,7 +135,9 @@
       <p class="note">气动数据来自 sim/aero.py，每秒 20 次。剖面用二维离散涡方法逐帧推进，前缘何时脱涡由模型的分离系数决定；尾涡面由各条带的环量放出，按毕奥-萨伐尔定律逐帧移动。</p>
     </div>
     <div class="row chk"><label><input type="checkbox" id="show-trail" checked> 显示飞行轨迹</label></div>
-    <div class="row chk"><label><input type="checkbox" id="show-hud"> 平视显示器 HUD（驾驶舱外也显示）</label></div>
+    <div class="row chk" title="舱外视角下，在屏幕下方显示指令长 HUD 的视频重复器"><label><input type="checkbox" id="show-hud"> 舱外视角显示 HUD 重复器</label></div>
+    <div class="row seg" id="hud-dclt" title="HUD MODE 开关的 DCLT 档位（SCOM）：每档多去掉一层符号"><label>HUD 简化</label><button data-d="0" class="on">全部</button><button data-d="1">去跑道</button><button data-d="2">数字</button><button data-d="3">仅准星</button></div>
+    <div class="row" title="HUD BRIGHT 旋钮；夜间按环境光再自动调暗"><label>HUD 亮度</label><input type="range" id="hud-bright" min="0.2" max="1" step="0.05" value="1"><output id="hud-bright-o">100%</output></div>
     <div class="row" title="驾驶舱视角中头部随过载、机动、阵风湍流、抖振和跑道颠簸运动；0 关闭，1 真实，2 夸张"><label>舱内视角晃动</label><input type="range" id="headshake" min="0" max="2" step="0.05" value="1"><output id="headshake-o">1.00</output></div>
     <div class="row chk"><label><input type="checkbox" id="show-plan" checked> 显示 SCP 规划轨迹 / HAC</label></div>
     <div class="row chk"><label><input type="checkbox" id="show-mpc" checked> 显示 MPC 预测时域</label></div>
@@ -166,7 +168,7 @@
     <div class="row chk"><label><input type="checkbox" id="sound" checked> 风声 / 雨声 / 雷声（点击页面后启用）</label></div>
     <div class="row" title="风声、雨声、雷声、座舱和起落架 / 轮胎 / 减速伞的声音（告警音只受上面的开关控制）"><label>音量</label><input type="range" id="volume" min="0" max="1" step="0.05" value="0.8"><output id="volume-o">80%</output></div>
     <div class="row chk" title="进近各节点的英语无线电通话（浏览器语音合成）：HAC、五边、起落架、接地、减速伞、停稳"><label><input type="checkbox" id="radio" checked> 无线电通话（英语语音）</label></div>
-    <div class="row btns"><button id="btn-strike">⚡ 前方落雷</button></div>
+    <div class="row btns"><button id="btn-strike">前方落雷</button></div>
   </section>
   <section data-pane="env">
     <div class="row"><label>当地时间</label><input type="range" id="tod" min="4.5" max="20.5" step="0.05" value="15.6"><output id="tod-o">15:36</output></div>
@@ -205,7 +207,7 @@
 <div id="touchctl">
   <div id="stick" title="拖动：俯仰 / 滚转（下拉 = 抬头）"><i></i></div>
   <div class="tc-btns">
-    <button data-hold="yawL">◀ 偏航</button><button data-hold="yawR">偏航 ▶</button>
+    <button data-hold="yawL">左偏航</button><button data-hold="yawR">右偏航</button>
     <div class="tc-sb"><span>减速板</span><div><i id="tc-sb"></i></div></div>
     <button data-hold="sbDn">减速板 −</button><button data-hold="sbUp">减速板 ＋</button>
     <button data-tog="gear" id="tc-gear">起落架</button><button data-tog="chute" id="tc-chute">减速伞</button>

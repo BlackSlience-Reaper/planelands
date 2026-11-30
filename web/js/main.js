@@ -37,7 +37,21 @@ import { GamepadInput } from './ui/gamepad.js';
 import { CabinAudio } from './world/cabin_audio.js';
 
 const $ = (s) => document.querySelector(s);
-const ld = (txt, f) => { $('#ld-text').textContent = txt; if (f !== undefined) $('#ld-fill').style.width = `${Math.round(f * 100)}%`; };
+// loading screen: a boot log of the last steps (running / OK / FAIL) under a 2 px progress line
+const ldSteps = [];
+const ldEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const ld = (txt, f) => {
+  const fail = /^启动失败/.test(txt), m = /^(.*?)…\s*(\d+%)?$/.exec(txt);
+  const name = m ? m[1] : txt, pct = m && m[2] ? m[2] : '';
+  const last = ldSteps[ldSteps.length - 1];
+  if (!last || last.name !== name) {
+    if (last && last.st === 'run') last.st = fail ? 'fail' : 'ok';
+    ldSteps.push({ name, st: fail ? 'fail' : txt === '就绪' ? 'ok' : 'run', pct });
+  } else last.pct = pct;
+  if (fail) $('#loading').classList.add('failed');
+  $('#ld-text').innerHTML = ldSteps.slice(-6).map((st) => `<div class="l"><span>${ldEsc(st.name)}</span><i></i><b class="${st.st}">${st.st === 'ok' ? 'OK' : st.st === 'fail' ? 'FAIL' : (st.pct || '...')}</b></div>`).join('');
+  if (f !== undefined) $('#ld-fill').style.width = `${Math.round(f * 100)}%`;
+};
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 // keep in sync with the mobile @media block in css/style.css
 const MOBILE_MQ = matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 540px)');
@@ -56,13 +70,23 @@ const QUALITY = {
 };
 
 function toast(text, level = 'info', ms = 4200) {
+  const box = $('#toasts');
+  const hide = (el) => {
+    clearTimeout(el._t1); clearTimeout(el._t2); el.classList.remove('out');
+    el._t1 = setTimeout(() => el.classList.add('out'), ms);
+    el._t2 = setTimeout(() => el.remove(), ms + 400);
+  };
+  const same = [...box.children].find((el) => el._text === text && el._level === level);
+  if (same) { same._n = (same._n || 1) + 1; same.lastChild.textContent = `×${same._n}`; box.appendChild(same); hide(same); return; }
   const el = document.createElement('div');
   el.className = `toast ${level}`;
-  el.textContent = text;
-  $('#toasts').appendChild(el);
-  setTimeout(() => el.classList.add('out'), ms);
-  setTimeout(() => el.remove(), ms + 700);
-  while ($('#toasts').children.length > 4) $('#toasts').firstChild.remove();
+  el._text = text; el._level = level;
+  const t = document.createElement('span'), n = document.createElement('span');
+  t.textContent = text; n.className = 'rep';
+  el.append(t, n);
+  box.appendChild(el);
+  hide(el);
+  while (box.children.length > 3) box.firstChild.remove();
 }
 
 async function main() {
@@ -446,6 +470,11 @@ async function main() {
   $('#show-trail').addEventListener('change', (e) => { settings.showTrail = e.target.checked; trail.line.visible = e.target.checked; });
   bindRange('headshake', (v) => (v === 0 ? '关' : v.toFixed(2)), (v) => { rig.shake = v; });
   $('#show-hud').addEventListener('change', (e) => { settings.showHud = e.target.checked; });
+  document.querySelectorAll('#hud-dclt button').forEach((b) => b.addEventListener('click', () => {
+    hud.dclt = +b.dataset.d;
+    document.querySelectorAll('#hud-dclt button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  bindRange('hud-bright', (v) => `${Math.round(v * 100)}%`, (v) => { hud.bright = v; });
   $('#show-plan').addEventListener('change', (e) => gncViz.setVisible('plan', e.target.checked));
   $('#show-mpc').addEventListener('change', (e) => gncViz.setVisible('mpc', e.target.checked));
   $('#show-appr').addEventListener('change', (e) => gncViz.setVisible('approach', e.target.checked));
@@ -895,8 +924,9 @@ async function main() {
       $('#pill-status em').textContent = st.status || '—';
       $('#pill-mode em').textContent = st.mode || '—';
       $('#pill-guid em').textContent = st.gnc ? `${st.gnc.phase}${st.gnc.sub ? ' · ' + st.gnc.sub : ''}` : (st.guidance || '—');
-      $('#pill-time em').textContent = `${(st.t || 0).toFixed(1)} s${st.paused ? ' ❚❚' : ''}`;
-      $('#btn-pause').textContent = st.paused ? '▶ 继续' : '❚❚ 暂停';
+      $('#pill-time em').textContent = `${(st.t || 0).toFixed(1)} s`;
+      $('#pill-time').classList.toggle('paused', !!st.paused);
+      $('#btn-pause').textContent = st.paused ? '继续' : '暂停';
       dockPause.classList.toggle('paused', !!st.paused);
       // the simulator changed the control mode itself (a flight started in MANUAL, another client)
       // (a replay shows the mode the flight was in then: the controls stay as they are now)
@@ -1162,7 +1192,7 @@ async function main() {
     const rwNow = st?.alt ? flightsim.activeRunway(st) : A.world.runway;
     // (game: the full-screen HUD also in the flight deck, in the game mode's units; lip: where the outside view ends)
     const game = flightsim.active;
-    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), rwNow, game,
+    hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), rwNow, game, night,
       lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null, hudOn || (game && inCockpit), inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
@@ -1205,5 +1235,4 @@ async function main() {
 main().catch((e) => {
   console.error(e);
   ld(`启动失败：${e.message}`);
-  $('#ld-fill').style.background = '#ff6b5a';
 });

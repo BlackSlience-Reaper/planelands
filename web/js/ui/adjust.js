@@ -28,12 +28,12 @@ export class AdjustPanel {
     r.innerHTML = `
       <h3 class="subh">飞行中调整</h3>
       <div class="row btns">
-        <button data-q="up" title="保持当量空速，立即升高 2 km">▲ 升高 2 km</button>
-        <button data-q="down" title="保持当量空速，立即降低 2 km（不低于离地 150 m）">▼ 降低 2 km</button>
+        <button data-q="up" title="保持当量空速，立即升高 2 km">升高 2 km</button>
+        <button data-q="down" title="保持当量空速，立即降低 2 km（不低于离地 150 m）">降低 2 km</button>
       </div>
       <div class="row btns">
-        <button data-q="left" title="空速方向左转 30°，姿态随之转动">↺ 左转 30°</button>
-        <button data-q="right" title="空速方向右转 30°，姿态随之转动">↻ 右转 30°</button>
+        <button data-q="left" title="空速方向左转 30°，姿态随之转动">左转 30°</button>
+        <button data-q="right" title="空速方向右转 30°，姿态随之转动">右转 30°</button>
       </div>
       <div class="row seg"><label>速度单位</label>${Object.entries(UNIT).map(([k, u]) => `<button data-su="${k}">${u.lab}</button>`).join('')}</div>
       <div class="row"><label>速度</label><input type="range" data-k="speed"><output data-o="speed"></output></div>
@@ -41,7 +41,7 @@ export class AdjustPanel {
       <div class="row" title="空速方向与水平面的夹角（负 = 下降）"><label>航迹角</label><input type="range" data-k="gamma_deg" min="-30" max="15" step="0.5"><output data-o="gamma_deg"></output></div>
       <div class="row"><label>高度（海拔）</label><input type="range" data-k="alt_km" min="0.3" max="40" step="0.1"><output data-o="alt_km"></output></div>
       <div class="row btns">
-        <button class="accent" data-act="apply" title="把改动过的量（高亮）设给飞机">✔ 应用改动</button>
+        <button class="accent" data-act="apply" title="把改动过的量（高亮）设给飞机">应用改动</button>
         <button data-act="follow" title="放弃改动，滑块重新跟随当前飞行状态">取当前状态</button>
       </div>
       <div class="note adjust-note">滑块跟随当前状态；拖动后高亮并停止跟随，点「应用改动」生效。迎角、侧滑和坡度保持不变，制导随即重新规划；只改高度时保持当量空速。仅空中可用。</div>`;
@@ -125,6 +125,6 @@ export class AdjustPanel {
     };
     r.querySelectorAll('output[data-o]').forEach((o) => { if (o.textContent !== fmt[o.dataset.o]) o.textContent = fmt[o.dataset.o]; });
     const ap = r.querySelector('[data-act="apply"]');
-    ap.textContent = this.dirty.size ? `✔ 应用改动（${this.dirty.size}）` : '✔ 应用改动';
+    ap.textContent = this.dirty.size ? `应用改动（${this.dirty.size}）` : '应用改动';
   }
 }

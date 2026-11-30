@@ -5,9 +5,11 @@
 //          path over the guidance's approach profile (plan message), the runway with its touchdown zone
 //   right  the last 15 s before the touchdown: main-gear height and sink rate, with the sink-rate target
 
-const C = { grid: 'rgba(160,190,220,0.14)', axis: 'rgba(200,215,235,0.55)', dim: 'rgba(200,215,235,0.7)', flown: '#59d2ff',
-  ref: 'rgba(255,181,71,0.95)', sink: '#ffb547', good: '#6cf0a0', rwy: 'rgba(210,220,235,0.75)', mark: '#fff' };
-const FONT = '10px ui-monospace, "SF Mono", Consolas, monospace';
+// MEDS colours: grey grid and labels, the flown path white (the vehicle), the guidance's profile amber (as on the
+// flight director), green for the target band
+const C = { grid: 'rgba(44,56,70,0.9)', axis: 'rgba(162,164,166,0.7)', dim: '#a2a4a6', flown: '#f0f0ee',
+  ref: 'rgba(255,174,26,0.95)', sink: '#ffae1a', good: '#3dff6e', rwy: 'rgba(240,240,238,0.75)', mark: '#f0f0ee' };
+const FONT = '10px Bahnschrift, "DIN Alternate", "Roboto Mono", Consolas, "Microsoft YaHei UI", monospace';
 
 /** a tick step of 1 / 2 / 5 x 10^n giving about n ticks over span */
 function niceStep(span, n) {
