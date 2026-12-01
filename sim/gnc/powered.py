@@ -148,6 +148,8 @@ class PoweredGuidance:
         self.rto_why = None
         self.ceiling = False       # full power no longer climbs (an engine out, or heavy and high): cruise where it is
         self._slow_t = None
+        self._sink = False         # cruise: full power does not hold the speed, the height gives way
+        self._sink_t = None
 
     # ------------------------------------------------------------------ helpers
     def vr(self):
@@ -309,6 +311,28 @@ class PoweredGuidance:
                     self.sim.event("warn", f"climb performance exhausted at {h:.0f} m: cruising there")
             else:
                 self._slow_t = None
+        # level at full power and the speed still gives way (engines lost on a long-haul crossing, the drag of a
+        # damaged wing, a storm's downdraught): 15 kt under the climb speed for 12 s - then the height gives way
+        # before the wing stalls: down at 3 deg (6 deg when 40 kt short) until the climb speed is back, and the
+        # cruise goes on at that height and at that speed, where the thrust needed is the least
+        if not climbing and ph in ("ENROUTE", "ORBIT", "INBOUND") and eng is not None:
+            if self._sink:
+                # (the cruise altitude comes down with the vehicle: nothing below asks to climb back meanwhile)
+                self.cruise_alt = hc = float(min(h, hc))
+                if keas >= CLIMB_KEAS or eng.thr < 0.9 or s.agl_gear < 700.0:
+                    self._sink = False
+            elif eng.thr > 0.98 and keas < CLIMB_KEAS - 15.0 and s.agl_gear > 900.0:
+                self._sink_t = t if self._sink_t is None else self._sink_t
+                if t - self._sink_t > 12.0:
+                    self._sink = True
+                    self._sink_t = None
+                    self.cruise_keas = CLIMB_KEAS
+                    self.ceiling = True
+                    self.sim.event("warn", f"full power does not hold the speed at {h:.0f} m ({keas:.0f} KEAS): descending to keep it")
+            else:
+                self._sink_t = None
+        else:
+            self._sink, self._sink_t = False, None
         v_t = CLIMB_KEAS if (climbing and ph != "INBOUND") else self.cruise_keas
         if s.agl_gear < 450.0:
             # close to the ground: climb at the speed there is, accelerate higher up
@@ -323,6 +347,8 @@ class PoweredGuidance:
         # and close to the ground it keeps at least a 2 deg climb
         # (but well under the climb speed and high enough, the height gives way before the wing stalls)
         lo_g = math.radians(2.0 if s.agl_gear < 1500.0 else (-3.0 if e_v < -8.0 else 0.0)) if climbing else math.radians(-3.0)
+        if self._sink and keas < CLIMB_KEAS - 40.0:
+            lo_g = math.radians(-6.0)
         hi_g = math.radians(14.0)
         gam_spd = float(np.clip(self.gi + 0.006 * e_v, lo_g, hi_g))
         if climbing:
@@ -331,7 +357,7 @@ class PoweredGuidance:
         else:
             # cruise: the throttle holds the speed; the speed law only steps in when full power cannot stop
             # a slow-down (then the altitude gives way, not the speed)
-            spd = self.ti is not None and self.ti >= 0.99 and e_v < -4.0 and gam_spd < gam_alt
+            spd = (self._sink or (self.ti is not None and self.ti >= 0.99 and e_v < -4.0)) and gam_spd < gam_alt
         gam_c = gam_spd if spd else gam_alt
         if spd:
             self.gi = float(np.clip(self.gi + 0.0012 * e_v * dt, lo_g, hi_g))

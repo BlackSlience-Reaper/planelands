@@ -230,8 +230,10 @@ vec4 sampleWeather(vec3 p){
   if (uStormCell.w > 0.0){
     // a forced storm cell: ragged edge from the weather noise itself
     float d = length(p.xz - uStormCell.xy) + (w.g - 0.5) * 0.7 * uStormCell.z;
-    float b = uStormCell.w * 0.9 * (1.0 - smoothstep(0.45 * uStormCell.z, uStormCell.z, d));   // < 1: keeps internal structure
-    w.r = max(w.r, b); w.g = max(w.g, b * 0.95); w.b = mix(w.b, 1.0, b);
+    // (amount 2: a flight's hazard cell - a cumulonimbus whatever cloud type the sky around it has: its type
+    // channel goes beyond 1, which only the cloud type reads)
+    float b = min(uStormCell.w, 1.0) * 0.9 * (1.0 - smoothstep(0.45 * uStormCell.z, uStormCell.z, d));   // < 1: keeps internal structure
+    w.r = max(w.r, b); w.g = max(w.g, b * 0.95); w.b = mix(w.b, uStormCell.w > 1.5 ? 3.0 : 1.0, b);
   }
   return w;
 }
@@ -264,7 +266,7 @@ float cloudDensity(vec3 p, float hf, bool detail){
   float anv = 0.0;
   if (uStormCell.w > 0.0){
     float dc = length(p.xz - uStormCell.xy) + (w.g - 0.5) * 0.5 * uStormCell.z;
-    anv = uStormCell.w * smoothstep(0.72, 0.86, hf) * (1.0 - smoothstep(0.93, 1.0, hf))
+    anv = min(uStormCell.w, 1.0) * smoothstep(0.72, 0.86, hf) * (1.0 - smoothstep(0.93, 1.0, hf))
         * (1.0 - smoothstep(uStormCell.z * 1.05, uStormCell.z * 2.0, dc));
   }
   if (cov <= 0.001 && anv <= 0.001) return 0.0;

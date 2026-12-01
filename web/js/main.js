@@ -608,6 +608,12 @@ async function main() {
       // the guidance's plan for the debrief chart
       replay: (L) => replay.open({ mark: L?.td?.t ?? null, lead: L?.td ? 20 : 30 }),
       mapBig: () => setMapBig(),
+      // a thunderstorm cell of the flight (sim/hazards.py): { e, n, r } or null - the cloud field's forced cell
+      stormCell: (c) => {
+        const was = weather.settings.hazCell;
+        weather.settings.hazCell = c ? { x: c.e, z: -c.n, r: c.r } : null;
+        if (!!c !== !!was) clouds.invalidate();
+      },
       sat: () => hud.sat,              // the satellite map pictures (ui/satmap.js), for the route dialog's map
       plan: () => lastPlan,
       // the weather at the real site right now (Open-Meteo); always resolves - a failed request only says so
@@ -1186,14 +1192,16 @@ async function main() {
     }
     // game mode: where to fly - markers in the view (also with the HUD switched off) and on the radar scope
     const navList = flightsim.navMarks(st);
-    const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next,
+    const navMarks = navList && rig.mode !== 'free' ? navList.map((m) => ({ p: enuToThree(m.e, m.n, m.h), name: m.name, next: m.next, col: m.col,
       dist: Math.hypot(m.e - st.pos[0], m.n - st.pos[1]) })) : null;
     // the runway in use: the site's own, or the one the tower diverted the flight to (st.alt)
     const rwNow = st?.alt ? flightsim.activeRunway(st) : A.world.runway;
     // (game: the full-screen HUD also in the flight deck, in the game mode's units; lip: where the outside view ends)
     const game = flightsim.active;
     hud.drawHud(camera, st ? { ...st, vel3, guideDir, bodyQuat: quat3, navMarks, fdCue: flightsim.fdCue(st, inp), rwNow, game, night,
-      lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null, hudOn || (game && inCockpit), inCockpit,
+      lip: inCockpit && game ? cockpit.lipPoint(hud.cv.width, hud.cv.height) : null } : null,
+      // (an electrical fault of the game mode, sim/incidents.py bus: the head-up display is dark)
+      (hudOn || (game && inCockpit)) && !(game && st?.inc?.hud_lost), inCockpit,
       inCockpit ? cockpit.hudClip(camera, hud.cv.width, hud.cv.height) : null);
     if (st) hud.updateGnc(st);
     if (st) {
@@ -1209,7 +1217,7 @@ async function main() {
         const bc = document.body.classList;
         const radar = flightsim.active && !bc.contains('fs-full') && !bc.contains('map-big') && !MOBILE_MQ.matches;
         hud.drawMap(st.pos, st.air?.track ?? 0, rwNow, lastPlan ? { pts: gncViz.planPts, hac: lastPlan.hac, approach: lastPlan.approach, ali: lastPlan.ali, fallback: lastPlan.fallback, prev: lastPlan.prev, mpc: lastMpc } : (lastMpc ? { pts: [], mpc: lastMpc } : null),
-          { radar, marks: navList, reach: flightsim.reach(st), rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
+          { radar, marks: navList, haz: flightsim.active ? st.haz : null, reach: flightsim.reach(st), rain: radar && U.uRain.value > 0.01 ? (e, n) => weather.rainAt(e, -n) : null });
       }
     }
     meds.update({

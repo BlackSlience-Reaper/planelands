@@ -27,7 +27,9 @@ export class Weather {
     this.audio = new StormAudio();
     this.hemi = new THREE.HemisphereLight(0xc6d4ff, 0x3a3f48, 0);
     scene.add(this.hemi);
-    this.settings = { rain: 0, lightning: 0, wetAuto: true, wet: 0, cell: false };
+    // hazCell: a thunderstorm cell of the flight (sim/hazards.py) { x, z, r }: the forced cumulonimbus stands there,
+    // with its rain and lightning whatever the sliders say
+    this.settings = { rain: 0, lightning: 0, wetAuto: true, wet: 0, cell: false, hazCell: null };
     this.wet = 0;
     this.rainCam = 0;
     this.rainVeh = 0;
@@ -59,8 +61,8 @@ export class Weather {
     const c = U.uStormCell.value;
     if (c.w > 0) {
       const dd = Math.hypot(x - c.x, z - c.y) + (w[1] - 0.5) * 0.7 * c.z;
-      const b = c.w * 0.9 * (1 - ss(0.45 * c.z, c.z, dd));
-      w[0] = Math.max(w[0], b); w[1] = Math.max(w[1], b * 0.95); w[2] = w[2] + (1 - w[2]) * b;
+      const b = Math.min(c.w, 1) * 0.9 * (1 - ss(0.45 * c.z, c.z, dd));
+      w[0] = Math.max(w[0], b); w[1] = Math.max(w[1], b * 0.95); w[2] = w[2] + ((c.w > 1.5 ? 3 : 1) - w[2]) * b;
     }
     return w;
   }
@@ -164,8 +166,10 @@ export class Weather {
    */
   update(dtSim, dtReal, c) {
     const U = this.U, S = this.settings;
-    U.uRain.value = S.rain;
-    if (S.cell) U.uStormCell.value.set(1800, -2600, 11000, 1); else U.uStormCell.value.set(0, 0, 1, 0);
+    const hz = S.hazCell, rainEff = Math.max(S.rain, hz ? 0.8 : 0);
+    U.uRain.value = rainEff;
+    if (hz) U.uStormCell.value.set(hz.x, hz.z, hz.r, 2);       // (2: cumulonimbus in any sky, render/glsl.js sampleWeather)
+    else if (S.cell) U.uStormCell.value.set(1800, -2600, 11000, 1); else U.uStormCell.value.set(0, 0, 1, 0);
     // rain drifts with the low-passed wind (gusts must not shake the rain shafts)
     const kw = Math.min(1, dtReal / 1.5);
     this._fall.x += (c.wind3.x - this._fall.x) * kw;
@@ -220,7 +224,7 @@ export class Weather {
     this.audio.setListener({ pos: cp, vel: this.camVel, groundY: c.groundYCam, right: this._right, inCockpit: !!c.inCockpit });
 
     // lightning
-    const rate = S.rain > 0 ? S.lightning * 0.45 : 0;
+    const rate = rainEff > 0 ? Math.max(S.lightning, hz ? 0.7 : 0) * 0.45 : 0;
     const gY = c.groundYCam;
     const fl = this.lightning.update(dtSim, {
       rate, camPos: cp, base, thick, groundY: c.groundY,
@@ -228,7 +232,7 @@ export class Weather {
         for (let k = 0; k < 16; k++) {
           const r = 1500 + 26000 * Math.pow(Math.random(), 0.8), a = Math.random() * Math.PI * 2;
           const x = cp.x + Math.cos(a) * r, z = cp.z + Math.sin(a) * r;
-          if (this.rainAt(x, z) > 0.4 * S.rain) return { x, z };
+          if (this.rainAt(x, z) > 0.4 * rainEff) return { x, z };
         }
         return null;
       },

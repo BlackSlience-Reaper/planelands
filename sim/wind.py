@@ -11,6 +11,9 @@
   slowly (Ornstein-Uhlenbeck), and a storm forcing sent by the client (turbulence level, gust
   front / outflow strength, up- or downdraft at the vehicle, derived from the cloud field) makes
   everything rougher inside and under cumulonimbus. Vertical drafts fade out near the ground.
+* Hazards (sim/hazards.py: a thunderstorm cell on the route, a microburst on final, a wake): turbulence
+  level, vertical draft and an extra wind vector at the vehicle, on top of everything above and also
+  without the automatic weather.
 """
 from __future__ import annotations
 
@@ -42,6 +45,10 @@ class WindModel:
         self._st = self._sg = self._sd = 0.0
         self.draft = 0.0          # vertical wind (m/s, + up) above ~150 m AGL
         self._ramp = None         # [seconds left, speed, direction, intensity]: the means moving to new values
+        # hazards at the vehicle (sim/hazards.py): turbulence 0..1, draft [m/s, + up], extra wind (ENU) [m/s]
+        self.haz_turb = 0.0
+        self.haz_draft = 0.0
+        self.haz_wind = np.zeros(3)
 
     def set(self, speed=None, dir_from=None, intensity=None, auto=None, ramp=None):
         """ramp [s]: the means move to the new values over that time (the weather turning) instead of
@@ -83,7 +90,8 @@ class WindModel:
             if r[0] <= 0.0:
                 self._ramp = None
         if not self.auto:
-            self.speed, self.dir_from, self.intensity, self.draft = self.base_speed, self.base_dir, self.base_int, 0.0
+            self.speed, self.dir_from, self.intensity = self.base_speed, self.base_dir, max(self.base_int, self.haz_turb)
+            self.draft = self.haz_draft
             return
         n = self.rng.standard_normal(4)
 
@@ -102,8 +110,9 @@ class WindModel:
         spd = self.base_speed + (0.25 * self.base_speed + 1.5) * self._ds + self._sg * (1.0 + 0.35 * self._dn)
         self.speed = float(np.clip(spd, 0.0, 60.0))
         self.dir_from = (self.base_dir + self._dd + 30.0 * self._st * self._dn) % 360.0
-        self.intensity = float(np.clip(max(self.base_int + self._di, self._st * (0.85 + 0.15 * self._dn)), 0.0, 1.0))
-        self.draft = self._sd * (1.0 + 0.35 * self._dn)
+        self.intensity = float(np.clip(max(self.base_int + self._di, self._st * (0.85 + 0.15 * self._dn), self.haz_turb), 0.0, 1.0))
+        # (inside a hazard cell its own draft: the display's cloud there is the same cell, not a second one)
+        self.draft = (0.0 if self.haz_turb > 0.05 else self._sd * (1.0 + 0.35 * self._dn)) + self.haz_draft
 
     def vertical(self, agl: float) -> float:
         """up/downdraft (m/s, + up) at height agl: fades out in the lowest 150 m (outflow takes over)"""
@@ -117,12 +126,12 @@ class WindModel:
     def steady(self, agl: float) -> np.ndarray:
         """Steady wind vector (ENU, m/s) at height ``agl`` above ground."""
         if self.speed <= 0.0:
-            return np.zeros(3)
+            return self.haz_wind.copy()
         h = min(max(agl, 0.5), 500.0)
         s = self.speed * (h / 10.0) ** (1.0 / 7.0)
         d = math.radians(self.dir_from)
         # blowing FROM dir -> vector points the opposite way
-        return np.array([-s * math.sin(d), -s * math.cos(d), 0.0])
+        return np.array([-s * math.sin(d), -s * math.cos(d), 0.0]) + self.haz_wind
 
     # -------------------------------------------------------------- turbulence
     def _scales(self, agl: float):

@@ -42,13 +42,15 @@ function featherEdge(px, w, h) {
 }
 
 /** imagery: assets.js imagery ({ levels: [{ bitmap, half, center, size }] }) or null;
- *  isWater(e, n): the site's own water mask; onSea([r, g, b]): the imagery's colour over water, once known.
- *  Returns { levels: [{ canvas, e, n, half }], sea } - the levels filled coarse to fine as they become ready, sea
- *  the same colour once known - or null without imagery. */
+ *  isWater(e, n): the site's own water mask; onSea([r, g, b] | null, [r, g, b] | null): the imagery's colour over
+ *  water and its mean colour over the land along the rim of the coarsest level (what the map paints the ground
+ *  beyond the imagery with), once known.
+ *  Returns { levels: [{ canvas, e, n, half }], sea, land } - the levels filled coarse to fine as they become ready,
+ *  sea and land the same colours once known - or null without imagery. */
 export function satelliteMap(imagery, { isWater = null, onSea = null } = {}) {
   const src = (imagery?.levels || []).filter((lv) => lv.bitmap).sort((a, b) => b.half - a.half);
   if (!src.length) return null;
-  const out = { levels: [], sea: null };
+  const out = { levels: [], sea: null, land: null };
   // file value at full coverage -> display value: sRGB decode, gain, tone curve, sRGB encode
   const lut = new Uint8ClampedArray(256);
   for (let i = 0; i < 256; i++) {
@@ -84,7 +86,18 @@ export function satelliteMap(imagery, { isWater = null, onSea = null } = {}) {
           if (a < 40 || a > 215 || !isWater(c[0] - lv.half + (x + 0.5) / w * 2 * lv.half, c[1] + lv.half - (y + 0.5) / h * 2 * lv.half)) continue;
           sum[0] += px[o]; sum[1] += px[o + 1]; sum[2] += px[o + 2]; cnt++;
         }
-        if (cnt > 50) { out.sea = sum.map((v) => Math.round(v / cnt)); onSea(out.sea); }
+        if (cnt > 50) out.sea = sum.map((v) => Math.round(v / cnt));
+        // ... and the land out at the rim of the imagery (the outer fifth of the box, fully covered texels): the
+        // median of each channel - the open country, not the mean its towns and sand pull towards white
+        const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)]; let ln = 0;
+        for (let y = 4; y < h; y += 8) for (let x = 4; x < w; x += 8) {
+          if (Math.max(Math.abs(x / w - 0.5), Math.abs(y / h - 0.5)) < 0.4) continue;
+          const o = (y * w + x) * 4;
+          if (px[o + 3] < 250 || isWater(c[0] - lv.half + (x + 0.5) / w * 2 * lv.half, c[1] + lv.half - (y + 0.5) / h * 2 * lv.half)) continue;
+          hist[0][px[o]]++; hist[1][px[o + 1]]++; hist[2][px[o + 2]]++; ln++;
+        }
+        if (ln > 50) out.land = hist.map((hg) => { let k = 0, acc = 0; while (k < 255 && (acc += hg[k]) < ln / 2) k++; return k; });
+        if (out.sea || out.land) onSea(out.sea, out.land);
       }
       g.putImageData(img, 0, 0);
       out.levels.push({ canvas: cv, e: c[0], n: c[1], half: lv.half });

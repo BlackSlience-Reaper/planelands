@@ -13,7 +13,8 @@ from .dynamics import Context, RigidBody, R_to_euler_ned, R_to_quat, euler_ned_t
 from .engines import Engines
 from .fcs import Actuators, FcsInput, FlightControl, wrap
 from .gear import ANTISKID, LandingGear
-from .incidents import Incidents
+from .hazards import Hazards
+from .incidents import ENGINE_LOSS, Incidents
 from .geometry import CH_BF, CH_LI, CH_LO, CH_RI, CH_RO, CH_RUD, CH_SB, CTRL_NAMES, build_geometry
 from .guidance import REGISTRY, GuidanceCommand, GuidanceContext, SimState
 from .gnc import guidance_scpmpc as _gnc_register  # noqa: F401  (registers "scp_mpc")
@@ -23,7 +24,7 @@ from .gnc.model import PlanningModel
 from .reduced_model import ReducedModel, TrimTables
 from .scoring import report as landing_report
 from .spawn import InitialState, approach_state, custom_spawn, random_spawn
-from .systems import BRAKE_FUSE, MAX_LANDING, Systems
+from .systems import BRAKE_FUSE, MAX_LANDING, RCS_M, Systems
 from .terrain import Terrain
 from .trim import load_or_build_trim_tables
 from .wind import WindModel
@@ -162,6 +163,9 @@ class Simulator:
         self.pwg = None
         self._pending_pw = None
         self._pw_pool = None
+        self.haz = Hazards(self)                    # weather cells, wind shear, traffic (sim/hazards.py)
+        self._cmd_last = None                       # the last FCS command (the reaction-jet backup holds it)
+        self._rcs_ev = 0
         self.inc = Incidents(self)                  # airframe health + in-flight incidents (off by default)
         self.paused = False
         self.time_scale = 1.0
@@ -222,6 +226,7 @@ class Simulator:
             self.rng = np.random.default_rng(seed)
         self.episode = getattr(self, "episode", -1) + 1
         self._home_runway()
+        self.haz.reset()             # (before a spawn is drawn: a microburst left blowing is in wind.steady())
         if init is None:
             init = random_spawn(self.rng, self.tables, self.terrain, self.geo.mass, self.geo.S,
                                 wind_fn=self.wind.steady,
@@ -246,7 +251,13 @@ class Simulator:
         mins = 5.0
         if isinstance(ispec, dict):
             mins = float(ispec.get("minutes", spec.get("minutes", 5.0) if isinstance(spec, dict) else 5.0))
+        self.haz.reset()
+        self._cmd_last, self._rcs_ev = None, 0
         self.inc.reset(ispec, minutes=mins)
+        # long haul leg 2: what the crossing left of the vehicle (propellant, APU fuel, damage, engines)
+        lst = ((self.pw or {}).get("lh") or {}).get("state")
+        if isinstance(lst, dict):
+            self._lh_apply(lst)
         self.axis = dict(AXIS_DEFAULT)
         aspec, self._pending_axis = self._pending_axis, None
         if isinstance(aspec, dict):
@@ -640,7 +651,8 @@ class Simulator:
             m = self.manual
             ax = self.axis
             g = self.gcmd
-            A = ASSIST[self.difficulty if self.assist else "real"]
+            # (a flight computer restarting, sim/incidents.py gpc: the plain CSS and nothing else until it is back)
+            A = ASSIST[self.difficulty if self.assist and not self.inc.law_lost else "real"]
             # (the path law also in a powered flight - only not on the ground and the take-off run)
             path = A["law"] == "path" and not on_ground and self.status != "TAKEOFF" and o["qbar"] > 300.0
             lim_b = A["bank"] * D2R
@@ -828,6 +840,7 @@ class Simulator:
     def _fcs_step(self):
         o = self.obs
         cmd = self._commands(FCS_DT)
+        self._cmd_last = cmd
         # AUTO: the guidance alpha command is limited to the control-margin ceiling (trimmable with
         # roll / yaw authority left), for every guidance law.  Manual flight is not limited.
         if not any(self.gear.wow) and self.mode == "AUTO":
@@ -859,8 +872,54 @@ class Simulator:
             lo, hi = self.geo.limits["bodyflap"]
             self.bf_man = float(np.clip(self.bf_man + self.manual["bodyflap"] * self.act.rate[CH_BF] * FCS_DT, lo, hi))
             self.act.cmd[CH_BF] = self.bf_man
+            self.inc.bf_cmd(True)
         else:
             self.bf_man = float(self.act.pos[CH_BF])
+            # a runaway of the auto-trim channel (sim/incidents.py bf_run) has the flap, not the FCS
+            bf = self.inc.bf_cmd(False)
+            if bf is not None:
+                self.act.cmd[CH_BF] = bf
+
+    # ------------------------------------------------------------------ OMS engines, reaction jets
+    def _rcs_step(self, dt):
+        """Reaction jets as the attitude backup: with no hydraulic system left the surfaces stand still and
+        the jets hold the commanded angle of attack and bank as well as their few kN can (sim/systems.py
+        RCS_M) - enough to keep the wings level until an APU is back, not to fly an approach.  Returns the
+        body moment [N m] or None."""
+        s = self.sys
+        if (not self.inc.structure or s.systems > 0 or self.status != "FLIGHT" or any(self.gear.wow)
+                or self._cmd_last is None):
+            s.rcs_on = False
+            if self._rcs_ev == 1 and s.systems > 0:
+                self._rcs_ev = 0
+                self.event("info", f"hydraulics back: reaction jets off ({s.rcs_burnt:.0f} kg of propellant used)")
+            return None
+        o, w, c = self.obs, self.x[10:13], self._cmd_last
+        rate = np.array([np.clip(1.2 * wrap(c["bank"] - o["mu"]), -0.12, 0.12),
+                         np.clip(1.0 * (c["alpha"] - o["alpha"]), -0.06, 0.06),
+                         np.clip(0.8 * o["beta"], -0.05, 0.05)])
+        lim = np.array(RCS_M)
+        M = np.clip(np.array([4.0e5, 3.0e6, 3.0e6]) * (rate - w), -lim, lim)
+        f = s.rcs_use(dt, float(np.sum(np.abs(M) / lim)))
+        if self._rcs_ev == 0 and f > 0.0:
+            self._rcs_ev = 1
+            self.event("warn", f"no hydraulics: reaction jets holding the attitude - {sum(s.tank.values()):.0f} kg of propellant")
+        elif self._rcs_ev == 1 and f <= 0.0:
+            self._rcs_ev = 2
+            self.event("error", "reaction jets out: propellant exhausted")
+        return M * f if f > 0.0 else None
+
+    def _extra_thrust(self, dt):
+        """OMS thrust (along the body x axis, gimballed through the CG) and the reaction jets' moment, on top
+        of the jet engines' (which _pw_step has just set, or nothing)."""
+        T = float(sum(self.sys.oms_thrust))
+        M = self._rcs_step(dt)
+        if self.pwg is None:
+            self.ctx.thrust = None
+        if T <= 0.0 and M is None:
+            return
+        F0, M0 = self.ctx.thrust if self.ctx.thrust is not None else (np.zeros(3), np.zeros(3))
+        self.ctx.thrust = (F0 + np.array([T, 0.0, 0.0]), M0 if M is None else M0 + M)
 
     # ------------------------------------------------------------------ chute
     def _chute(self, dt):
@@ -914,6 +973,8 @@ class Simulator:
                 self._fcs_step()
         if self.pwg is not None:
             self._pw_step(dt)
+        self._extra_thrust(dt)
+        self.haz.step(dt)
         self.wind.step(dt, self.obs["V"], self.obs["agl"])
         self.ctx.gust_b = self.wind.gust_body
         self.gear.animate(dt)
@@ -956,7 +1017,8 @@ class Simulator:
         # consumables: the hydraulic demand is how hard the surfaces were moved in this step
         moved = np.abs(self.act.pos - self._act_prev) / (self._act_rate0 * dt)
         self._act_prev = self.act.pos.copy()
-        self.sys.step(dt, 3.0 * float(moved.mean()), agl=float(self.obs["agl"]), gear_down=bool(self.gear.cmd_down))
+        self.sys.step(dt, 3.0 * float(moved.mean()), agl=float(self.obs["agl"]), gear_down=bool(self.gear.cmd_down),
+                      p_amb=float(atmosphere(self.x[2])[1]), airborne=self.status == "FLIGHT" and not any(self.gear.wow))
         self._apply_systems()
         for level, text in self.sys.drain_events():
             self.event(level, text)
@@ -1412,7 +1474,7 @@ class Simulator:
                      dest_d=dest.d.copy(), dest_elev=float(dest.elev), cruise=cruise, fuel=fuel, terrain_top=top,
                      est={"fuel": 6.0 * route / 180.0, "eta": route / 180.0 + 300.0, "route": route, "climb_s": 0.0},
                      mode="arrive", airborne=True, thr0=self.LH_THR0,
-                     lh=dict(info, cruise=cr, leg1=carry.get("leg1") or {}))
+                     lh=dict(info, cruise=cr, leg1=carry.get("leg1") or {}, state=carry.get("state")))
         return setup, init
 
     def _lh_check_exit(self, o):
@@ -1438,10 +1500,56 @@ class Simulator:
             "cruise": {**cr, "refuels": [{"f": round(x["f"], 4), "took": round(x["took"])} for x in cr["refuels"]]},
             "leg1": {"t": round(self.t), "dep_end": self.pw["end"], "roll": None if lof is None else round(lof["dist"]),
                      "lof_keas": None if lof is None else round(lof["keas"]), "fuel_used": round(rec["fuel0"] - self.sys.jet),
-                     "manual": round(self._t_manual / max(self.t, 1e-6), 3)}}
+                     "manual": round(self._t_manual / max(self.t, 1e-6), 3)},
+            # the vehicle as it leaves: what the crossing (the client's, ui/longhaul.js) starts from
+            "state": {"tanks": {k: round(v, 1) for k, v in self.sys.tank.items()},
+                      "apu": [round(v, 2) for v in self.sys.apu_fuel],
+                      "parts": {k: round(v, 1) for k, v in self.inc.parts.items()},
+                      "eng_failed": [bool(v) for v in self.eng.failed], "mass": round(self.sys.mass, 0)}}
         self.paused = True
         self.event("info", f"long haul: leg 1 complete {d / 1000:.0f} km out at {self.x[2]:.0f} m - cruise "
                            f"{cr['dist'] / 1000:.0f} km, {cr['time'] / 3600:.1f} h, {cr['n_refuel']} refuellings")
+
+    def _lh_apply(self, st: dict):
+        """Leg 2 of a long-haul route: the vehicle as the crossing left it (ui/longhaul.js: its events and the
+        pilot's choices) - propellant, APU fuel, the airframe's parts, engines failed or shut down."""
+        from .systems import APU_CAP, TANKS
+        s, inc, e = self.sys, self.inc, self.eng
+        for k, v in (st.get("tanks") or {}).items():
+            if k in s.tank:
+                s.tank[k] = float(np.clip(float(v), 0.0, TANKS[k]["cap"]))
+        apu = st.get("apu")
+        if isinstance(apu, (list, tuple)):
+            for i, v in enumerate(apu[:3]):
+                s.apu_fuel[i] = float(np.clip(float(v), 0.0, APU_CAP))
+                s._dead[i] = s.apu_fuel[i] <= 0.0
+        for k, v in (st.get("parts") or {}).items():
+            if k in inc.parts and float(v) < inc.parts[k]:
+                inc.parts[k] = float(np.clip(float(v), 30.0, 100.0))
+                inc.part_cause[k] = "the crossing"
+                inc._dirty = True
+        for i, bad in enumerate((st.get("eng_failed") or [])[:len(e.run)]):
+            if bad:
+                e.fail(i)
+                e.n[i] = 0.0
+                self.event("warn", f"engine {i + 1} failed earlier on this route")
+        if e.failed.any():
+            # (one engine is gone already: this leg does not take a second one, sim/incidents.py ENGINE_LOSS)
+            for k in ENGINE_LOSS:
+                inc.plan.pop(k, None)
+        # (an engine only shut down out there is running again: the crew relit it for the arrival - on two engines
+        # the vehicle does not hold its height, and the hand-over is no place to find that out)
+        for i, cold in enumerate((st.get("eng_cold") or [])[:len(e.run)]):
+            if cold and not e.failed[i]:
+                self.event("info", f"engine {i + 1} relit for the arrival (shut down in the crossing)")
+        # the weather at the destination as the crossing left it: the storm or the front it said, or - where the
+        # pilot waited it out or outran it - none at all
+        if st.get("wx") in ("storm", "front") and inc.level != "off":
+            inc.wx_kind = st["wx"]
+            inc.plan["wx"] = 45.0
+        elif any(isinstance(l, dict) and l.get("id") == "dest_wx" for l in (st.get("log") or [])):
+            inc.plan.pop("wx", None)
+        s._heavy = s.mass - s.jet > MAX_LANDING
 
     def _pw_summary(self, setup):
         """What the start dialog shows about a powered route."""
@@ -1754,7 +1862,9 @@ class Simulator:
         return {"route": lh["route"], "name": lh["name"], "dist": round(lh["dist"]), "leg1": lh.get("leg1") or {},
                 "cruise_dist": round(cr.get("dist", 0.0)), "cruise_time": round(cr.get("time", 0.0)),
                 "refuels": int(cr.get("n_refuel", 0)), "took": round(cr.get("took", 0.0)),
-                "cruise_burn": round(cr.get("burn", 0.0))}
+                "cruise_burn": round(cr.get("burn", 0.0)),
+                # the crossing's events and what the pilot chose (ui/longhaul.js)
+                "events": list(((lh.get("state") or {}).get("log") or []))[:8]}
 
     def _landing_update(self):
         """Rebuild the landing report (touchdown, bounces, scrapes, stop, crash) for the clients."""
@@ -1767,6 +1877,10 @@ class Simulator:
             self.landing["powered"] = self._pw_notes()
         if self.alt is not None:
             self.landing["alt"] = {"id": self.alt["id"], "name": self.alt["name"]}
+        # propellant: burnt in the OMS engines and the reaction jets, dumped, leaked [kg]
+        self.landing["prop"] = {"oms": round(self.sys.oms_burnt), "rcs": round(self.sys.rcs_burnt),
+                                "dumped": round(self.sys.dumped), "leaked": round(self.sys.leaked),
+                                "left": round(sum(self.sys.tank.values()))}
         # the airframe part by part, and what burnt
         self.landing["parts"] = {k: round(v, 1) for k, v in self.inc.parts.items()}
         self.landing["fires"] = list(self.inc.fire_seen)
@@ -1882,13 +1996,15 @@ class Simulator:
             # the tower: a hold in force, a closed runway, the weather it announced, its last messages; and
             # the runway the flight was diverted to (None: the site's own)
             "atc": self.inc.tower(), "alt": self.alt,
+            # weather cells, wind shear, traffic around the flight (sim/hazards.py; None: nothing out there)
+            "haz": self.haz.telemetry(),
             # airframe health and this flight's incidents (sim/incidents.py)
             "inc": self.inc.telemetry(),
             # per-channel autopilot switches (consulted in MANUAL only) and the hand-set body flap [deg]
             "axis": dict(self.axis), "bf_man": self.bf_man * R2D,
             # the manual control law in force (ASSIST law) and, with the path law, its commanded flight-path
             # angle [deg] and the protection that is acting (ground | speed | alpha)
-            "law": ASSIST[self.difficulty if self.assist else "real"]["law"],
+            "law": ASSIST[self.difficulty if self.assist and not self.inc.law_lost else "real"]["law"],
             "path": {"gamma": self.man_gamma * R2D, "on": bool(self._path_on and self.mode == "MANUAL"),
                      "prot": self.prot if self.mode == "MANUAL" else None},
             # how far the glide still goes (None on the ground and under power)
@@ -2134,6 +2250,7 @@ class Simulator:
             if a == "reset":
                 seed = msg.get("seed")
                 self._home_runway()                          # (the start states below are laid out for it)
+                self.haz.reset()                             # (... in the mean wind, not in the last flight's microburst)
                 self._pending_sys = msg.get("systems")     # consumables start state (default: nominal)
                 self._pending_inc = msg.get("incidents")   # airframe health / incidents (default: none)
                 self._pending_axis = msg.get("axis")       # per-channel autopilot (default: AXIS_DEFAULT)

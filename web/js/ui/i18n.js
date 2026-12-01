@@ -7,8 +7,69 @@ const PARTS = { nose: '机头', 'left wing': '左翼', 'right wing': '右翼', f
 const PART_RE = 'nose gear|left main gear|right main gear|left wing|right wing|vertical tail|aft fuselage|fuselage|nose';
 const ENGS = { 'left outer': '左外', 'left inner': '左内', 'right inner': '右内', 'right outer': '右外' };
 const ENG_RE = 'left outer|left inner|right inner|right outer';
+const TANKS = { forward: '前舱', 'left aft': '左后舱', 'right aft': '右后舱' };
 
 const RULES = [
+  // propellant: OMS engines, reaction jets, leaks (sim/systems.py, sim/simulator.py)
+  [/^OMS ignition inhibited: on the ground/, 'OMS 点火被抑制：飞机在地面上'],
+  [/^OMS ignition: no propellant in the aft pods/, 'OMS 点不着：后舱没有推进剂了'],
+  [/^OMS engines on: (\d+) kg in the aft pods/, 'OMS 发动机点火：后舱还有 $1 kg 推进剂'],
+  [/^OMS engines off(?: \(on the ground\))?: (\d+) kg burnt/, 'OMS 发动机关机：这次飞行共烧掉 $1 kg'],
+  [/^OMS engines out: aft pods empty \((\d+) kg burnt\)/, 'OMS 发动机熄火：后舱烧空了（共 $1 kg）'],
+  [/^no hydraulics: reaction jets holding the attitude - (\d+) kg of propellant/, '液压全失：姿控喷口接管姿态，还有 $1 kg 推进剂可烧'],
+  [/^hydraulics back: reaction jets off \((\d+) kg of propellant used\)/, '液压恢复：姿控喷口关闭（用掉 $1 kg 推进剂）'],
+  [/^reaction jets out: propellant exhausted/, '姿控喷口停了：推进剂耗尽'],
+  [/^propellant leak: (forward|left aft|right aft) tank losing (\d+) kg\/s, (\d+) kg in it - .*$/,
+    (m, k, r, kg) => `推进剂泄漏：${TANKS[k]}每秒漏 ${r} kg，舱里还有 ${kg} kg。${k === 'forward' ? '排放前舱（J）' : '排放后舱（K）、交输到另一舱，或点 OMS 烧掉（F）'}，否则蒸气会起火`],
+  [/^propellant leak over: (fwd|aft_l|aft_r) tank empty/, (m, k) => `${{ fwd: '前舱', aft_l: '左后舱', aft_r: '右后舱' }[k]}已经空了，泄漏停止`],
+  [/^(forward|left aft|right aft) tank dump started \(automatic\)/, (m, k) => `${TANKS[k]}开始排放（自动）`],
+  [/^fuel leak: (forward|aft) fuel tank losing ([\d.]+) kg\/s, (\d+) kg in it - feed from that tank first/,
+    (m, k, r, kg) => `油箱漏油：${k === 'aft' ? '后' : '前'}油箱每秒漏 ${r} kg，里面还有 ${kg} kg。先只用这一箱供油（/）`],
+  [/^fuel leak over: (forward|aft) fuel tank empty/, (m, k) => `${k === 'aft' ? '后' : '前'}油箱空了，漏油停止`],
+  [/^fuel feed -> (fwd|aft) \(automatic: the leaking tank first\)/, (m, k) => `供油改为只用${k === 'aft' ? '后' : '前'}油箱（自动：先烧会漏掉的）`],
+  // the vehicle's own failures (sim/incidents.py)
+  [/^body flap runaway (down|up): .*$/, (m, d) => `体襟翼失控，正往${d === 'down' ? '下' : '上'}偏到头：把体襟翼切到手动（L），再调回来（[ / ]）`],
+  [/^body flap in manual: the runaway is stopped/, '体襟翼已切到手动：失控偏转停住了'],
+  [/^body flap runaway stopped: auto-trim isolated, flap driven back \(automatic\)/, '体襟翼失控已处置：自动配平通道隔离，襟翼调回原位（自动）'],
+  [/^flight computer fault: restart takes (\d+) s - .*$/, '飞控计算机故障：重启要 $1 秒，这段时间没有飞行指引，也没有包线保护'],
+  [/^air-data probe heater failed: airspeed lost for (\d+) s/, '空速管加温失效：空速读数丢失 $1 秒'],
+  [/^main bus undervoltage: head-up display off for (\d+) s(?:, APU (\d) tripped off)?/, (m, t, a) => `主汇流条欠压：平显熄灭 ${t} 秒${a ? `，APU ${a} 跳闸（可重新启动）` : ''}`],
+  [/^smoke in the flight deck \(avionics bay\) - clears in about (\d+) s/, '驾驶舱冒烟（电子设备舱）：大约 $1 秒后散去'],
+  [/^APU (\d) exhaust temperature high - shut it down to cool for (\d+) s, running it seizes in (\d+) s/, 'APU $1 排气超温：关掉冷却 $2 秒再启动，硬撑 $3 秒后抱死'],
+  [/^APU (\d) overheated and seized - hydraulic system (\d) lost/, 'APU $1 过热抱死，第 $2 套液压失效'],
+  [/^APU (\d) cooled down - restart possible/, 'APU $1 冷却好了，可以重新启动'],
+  [/^APU (\d) shut down to cool \(automatic\)/, 'APU $1 已关停冷却（自动）'],
+  [/^APU (\d) restarted \(automatic\)/, 'APU $1 重新启动（自动）'],
+  [/^fatigue crack in the (left wing|right wing) spar: load limit down to ([\d.]+) g - .*$/, (m, p, g) => `${PARTS[p]}翼梁出现疲劳裂纹：过载限制降到 ${g} g，转弯和拉起都要柔和`],
+  [/^(left wing|right wing|nose) leading-edge panel loose: above (\d+) KEAS it tears further - keep the speed down/, (m, p, v) => `${PARTS[p]}前缘蒙皮松动：超过 ${v} kt 会继续撕裂，把速度压住`],
+  [/^(left inboard elevon|left outboard elevon|right inboard elevon|right outboard elevon|rudder) actuator seized at ([+-]?\d+) deg - .*$/,
+    (m, n, d) => `${{ 'left inboard elevon': '左内侧升降副翼', 'left outboard elevon': '左外侧升降副翼', 'right inboard elevon': '右内侧升降副翼', 'right outboard elevon': '右外侧升降副翼', rudder: '方向舵' }[n]}作动器卡死在 ${d}°：其余舵面替它出力`],
+  [/^payload broke loose and slid ([\d.]+) m (forward|aft) in the bay: CG now ([+-]?[\d.]+) m - .*$/, (m, d, w, cg) => `货舱里的载荷松脱，向${w === 'aft' ? '后' : '前'}滑了 ${d} m：重心现在 ${cg} m，用推进剂重新配平`],
+  [/^(left|right) wheel brake failed - braking pulls (left|right): .*$/, (m, a, b) => `${a === 'left' ? '左' : '右'}轮刹车失效：刹车时往${b === 'left' ? '左' : '右'}偏，用方向舵保持中线`],
+  [/^nose-wheel steering failed - hold the centreline with the rudder/, '前轮转向失效：用方向舵保持中线'],
+  [new RegExp(`^engine (\\d) \\((${ENG_RE})\\) vibration high - below 60 % it holds, at power it fails in about (\\d+) s`), (m, n, w, t) => `${n} 号发动机（${ENGS[w]}）振动大：转速压到 60% 以下能撑住，大推力下约 ${t} 秒后失效起火`],
+  [/^engine (\d) bearing failed - engine fire/, '$1 号发动机轴承损坏，起火'],
+  [/^engine (\d) shut down \(vibration\)/, '$1 号发动机已关车（振动）'],
+  // weather cells, wind shear, traffic (sim/hazards.py)
+  [/^tower: weather radar - thunderstorm cell bearing (\d+), (\d+) km, (\d+) km across, tops (\d+) m/, (m, b, d, w, t) => `塔台：气象雷达显示方位 ${b}°、${d} km 处有雷暴单体，宽 ${w} km，云顶 ${(t / 1000).toFixed(0)} km`],
+  [/^incident cell: no room for a cell on the rest of this flight/, '意外：剩下的航程放不下一个雷暴单体'],
+  [/^in the thunderstorm cell at (\d+) m, (\d+) KEAS: severe turbulence(, hail and lightning in the core|, downdraft under the base)?/,
+    (m, h, v, k) => `进入雷暴单体（${h} m，${v} kt）：强颠簸${k ? (k.includes('hail') ? '，核心里有冰雹和雷电' : '，云底下是下沉气流') : ''}`],
+  [/^hail in the storm core at (\d+) KEAS: .*$/, '冰雹（$1 kt）：机头和机翼前缘在受损，减速或者飞出去'],
+  [/^hail: windshield cracked/, '冰雹：风挡被砸裂'],
+  [/^wind shear on final at (\d+) m: microburst - the headwind rises (\d+) m\/s, then sink and a tailwind/, '五边风切变（$1 m）：微下击暴流，顶风先增 $2 m/s，随后下沉并转成顺风'],
+  [/^tower: traffic alert - airliner at your (\d+) o'clock, (\d+) km, crossing (left to right|right to left) (?:at your level|(\d+) m (below|above) on your path)/,
+    (m, c, d, w, dz, ud) => `塔台：交通冲突，${c} 点钟方向 ${d} km 有客机，${dz ? `比你${ud === 'below' ? '低' : '高'} ${dz} m、正在你的${ud === 'below' ? '下降' : '爬升'}航迹上` : '同高度'}从${w.startsWith('left') ? '左向右' : '右向左'}横穿`],
+  [/^long haul \S+ leg 1: take-off from RWY(\w+), climb out on course (\d+) to the exit point (\d+) km out/, '长线航程第一段：$1 号跑道起飞，沿航向 $2° 爬升到 $3 km 外的出航点'],
+  [/^long haul \S+ leg 2: (\d+) km out on course (\d+), (\d+) m, (\d+) KEAS, jet fuel (\d+) kg, destination RWY(\w+)/, '长线航程第二段：离机场 $1 km，航向 $2°，高度 $3 m，$4 KEAS，燃油 $5 kg，目的跑道 $6'],
+  [/^long haul: leg 1 complete (\d+) km out at (\d+) m - cruise (\d+) km, ([\d.]+) h, (\d+) refuellings/, '长线航程：第一段完成（离场 $1 km，高度 $2 m）— 巡航 $3 km、$4 小时、空中加油 $5 次'],
+  [/^full power does not hold the speed at (\d+) m \((\d+) KEAS\): descending to keep it/, '满推力也保不住速度（$1 m，$2 KEAS）：让出高度换速度，下降到推力够用的高度巡航'],
+  [/^engine (\d) failed earlier on this route/, '$1 号发动机在此前的航段已经失效'],
+  [/^engine (\d) relit for the arrival \(shut down in the crossing\)/, '越洋途中关掉的 $1 号发动机已重新点火，进场可用'],
+  [/^TCAS: turn (left|right) - pass behind the traffic \(([\d.]+) km, (\d+) s\)/, (m, w, d, t) => `防撞告警：向${w === 'left' ? '左' : '右'}转，从它后面过（${d} km，${t} 秒）`],
+  [/^near miss: the traffic passed (\d+) m away - wake turbulence/, '险些相撞：对方只隔 $1 m 掠过，飞机被尾流掀了一下'],
+  [/^tower: traffic clear - it passed (\d+) m from you/, '塔台：冲突解除，对方从 $1 m 外通过'],
+  [/mid-air collision with the crossing traffic/, '与横穿的客机空中相撞'],
   // the tower (sim/incidents.py _say)
   [/^tower: weather deteriorating - wind (\d+)\/(\d+) m\/s, (thunderstorm over the field, runway wet|rain and low cloud, turbulence)/,
     (m, d, v, k) => `塔台：天气转坏，风 ${d}° / ${v} m/s，${k.startsWith('thunder') ? '雷暴压到机场上空，跑道积水' : '降雨、云底压低，有颠簸'}`],
@@ -56,6 +117,7 @@ const RULES = [
   [new RegExp(`^FIRE: (${PART_RE}) \\((.+)\\)$`), (m, p, w) => `起火：${PARTS[p]}（${w
     .replace(/^hard landing ([\d.]+) m\/s$/, '重着陆 $1 m/s，液压油喷到高温刹车上')
     .replace(/^APU (\d) hydrazine leak$/, 'APU $1 泄漏的联氨被点着').replace(/^forced$/, '调试')
+    .replace(/^(forward|left aft|right aft) propellant leak$/, (x, k) => `${TANKS[k]}泄漏的推进剂蒸气被点着`)
     .replace(new RegExp(`^spread from the (${PART_RE})$`), (x, q) => `从${PARTS[q]}烧过来`)}）`],
   [new RegExp(`^fire out: (${PART_RE})( \\(fire crews\\))?`), (m, p, c) => `${PARTS[p]}的火灭了${c ? '（消防车）' : ''}`],
   [/^(left wing|right wing) damaged \((\d+)%\): its elevons move at half rate/, (m, p, h) => `${PARTS[p]}受损（${h}%）：这一侧升降副翼只剩一半速度`],
@@ -170,6 +232,7 @@ const RULES = [
   [/airframe structural failure \((.+)\)(?=：|$)/, (m, c) => `机体结构失效（${c
     .replace(/^engine (\d) fire$/, '$1 号发动机起火').replace(/^fire$/, '起火').replace(/^brake fire$/, '刹车起火').replace(/^hydrazine fire$/, '联氨起火')
     .replace(/^bird strike$/, '鸟撞').replace(/^lightning strike$/, '雷击').replace(/^overspeed$/, '超速')
+    .replace(/^hail$/, '冰雹').replace(/^fatigue crack$/, '翼梁裂纹').replace(/^loose panel$/, '蒙皮撕裂').replace(/^wake turbulence$/, '尾流').replace(/^the crossing$/, '跨洋途中受损')
     .replace(/^overload ([\d.]+) g$/, '过载 $1 g').replace(/^hard landing ([\d.]+) m\/s$/, '重着陆 $1 m/s')
     .replace(/^tyre failure$/, '爆胎').replace(/^ground contact \((\w+)\)$/, (x, r) => `擦地：${{ wing_l: '左翼尖', wing_r: '右翼尖', tail: '体襟翼', nozzle: '喷管', belly: '机腹', fin: '垂尾', upper: '机背', nose: '机头' }[r] || r}`)}）`],
   [/^incident (\w+): no APU running/, '意外 $1：没有正在运行的 APU'],

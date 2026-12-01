@@ -635,6 +635,12 @@ body.flightsim .toast { border-right: 0; }
 /* incidents: the impact flash (bird: a dark-red hit, lightning: white) and the cracked windshield, which stays
    for the flight - strong from the flight deck, a faint trace from outside */
 #fs-impact { position: fixed; inset: 0; z-index: 4; pointer-events: none; opacity: 0; }
+/* smoke in the flight deck (sim/incidents.py smoke): thick inside, a trace of it from the outside views */
+#fs-smoke { position: fixed; inset: 0; z-index: 3; pointer-events: none; opacity: 0; transition: opacity 4s linear;
+  background: radial-gradient(ellipse at 50% 72%, rgba(132, 130, 124, 0.5), rgba(70, 68, 64, 0.84)); }
+#fs-smoke.on { opacity: 0.14; }
+#fs-smoke.on.cockpit { opacity: 1; }
+body:not(.flightsim) #fs-smoke { display: none; }
 #fs-impact.bird { animation: fsimpact 0.9s ease-out; background: radial-gradient(circle at 50% 40%, rgba(255, 240, 230, 0.85), rgba(140, 20, 10, 0.55) 60%, rgba(40, 0, 0, 0.7)); }
 #fs-impact.light { animation: fsimpact 0.5s ease-out; background: rgba(235, 240, 255, 0.9); }
 #fs-impact.fire { animation: fsimpact 1.4s ease-out; background: radial-gradient(ellipse at 50% 110%, rgba(255, 150, 40, 0.75), rgba(200, 40, 10, 0.35) 55%, transparent 80%); }
@@ -803,6 +809,10 @@ body.flightsim.fs-full #fs-sys, body.ui-hidden #fs-sys { display: none; }
 .fs-valves button { padding: 5px 2px; font-size: 11px; white-space: nowrap; }
 .fs-valves button.on { color: var(--amber); border-color: var(--amber); background: rgba(255, 174, 26, 0.08); }
 .fs-valves button.lock { opacity: 0.38; text-decoration: line-through; }
+.fs-omsrow { margin-top: 3px; align-items: center; }
+.fs-omsrow span { font-size: 10.5px; line-height: 1.3; color: var(--label); }
+.fs-omsrow button.on + span { color: var(--amber); }
+.fs-incnote em { font-style: normal; font-size: 12px; color: var(--label); }
 /* a tank that is flowing (dumping / cross-feeding) */
 .fs-gauge i.flow { background-image: repeating-linear-gradient(110deg, rgba(0, 0, 0, 0.45) 0 3px, transparent 3px 8px); background-size: 16px 100%; animation: fsflow 0.7s linear infinite; }
 @keyframes fsflow { to { background-position: -16px 0; } }
@@ -918,6 +928,8 @@ body.flightsim.fs-sys:not(.fs-full) #fs-help { left: 289px; }
 .fs-engcells button { padding: 4px 6px; min-height: 0; border: 1px solid var(--rule); background: var(--disp); text-align: left; cursor: pointer; }
 .fs-engcells button.on { border-color: rgba(61, 255, 110, 0.5); }
 .fs-engcells button.out { border-color: rgba(255, 224, 74, 0.7); }
+.fs-engcells button.vib { border-color: var(--yellow); }
+.fs-engcells button.vib b { color: var(--yellow); }
 .fs-engcells button.out b { color: var(--yellow); }
 .fs-engcells button.bad { border-color: var(--red); background: rgba(255, 59, 48, 0.12); }
 .fs-engcells button.fire { border-color: var(--red); background: #b81e16; animation: fsfire 0.5s steps(2) infinite; }

@@ -16,24 +16,79 @@
 #lh-cross .lh-tag { padding: 1px 6px 0; font-size: 11px; font-weight: 600; color: var(--amber); letter-spacing: 0.06em; border: 1px solid currentColor; }
 #lh-cross .lh-x { margin-left: auto; font: 12px var(--num); color: var(--label); }
 #lh-cross .lh-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+#lh-cross .lh-mapw { position: relative; min-width: 0; }
 #lh-cross .lh-map { width: 100%; aspect-ratio: 1; max-height: calc(100vh - 110px); background: var(--disp); outline: 1px solid var(--edge); display: block; }
 #lh-cross .lh-side { display: flex; flex-direction: column; gap: 12px; }
 #lh-cross .lh-read { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin: 0; }
 #lh-cross .lh-read { padding: 8px 10px; border: 1px solid var(--rule); background: var(--disp); }
 #lh-cross .lh-read dt { font-size: 11px; color: var(--label); }
 #lh-cross .lh-read dd { margin: 2px 0 0; font: 400 15px var(--num); color: var(--text); }
+#lh-cross .lh-read dd.mid { color: var(--yellow); }
+#lh-cross .lh-read dd.bad { color: var(--red); }
 #lh-cross .lh-fuel { display: grid; grid-template-columns: 34px 1fr 48px; gap: 8px; align-items: center; font-size: 12px; }
 #lh-cross .lh-fuel b { text-align: right; font: 400 12px var(--num); }
 #lh-cross .lh-event { min-height: 20px; padding-left: 8px; font-size: 12.5px; color: var(--cyan); border-left: 2px solid var(--cyan); }
 #lh-cross .lh-event:empty { border-left-color: transparent; }
 #lh-cross .lh-event.on { animation: lh-flash 1.6s ease-out; }
 @keyframes lh-flash { 0%, 12%, 24% { opacity: 1; } 6%, 18% { opacity: 0.2; } }
+/* what the crossing has done to the vehicle: only the rows that are not as they should be */
+#lh-cross .lh-state { display: grid; gap: 4px; margin: 0; padding: 7px 10px; border: 1px solid var(--rule); background: var(--disp); }
+#lh-cross .lh-state:empty { display: none; }
+#lh-cross .lh-state > div { display: grid; grid-template-columns: 52px 1fr; gap: 8px; align-items: baseline; }
+#lh-cross .lh-state dt { font-size: 11px; color: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#lh-cross .lh-state dd { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 9px; font: 400 12px var(--num); color: var(--text); }
+#lh-cross .lh-state i { font-style: normal; white-space: nowrap; }
+#lh-cross .lh-state i.ok { color: var(--green); }
+#lh-cross .lh-state i.mid { color: var(--yellow); }
+#lh-cross .lh-state i.bad { color: var(--red); }
+#lh-cross .lh-state i.u { color: var(--unit); }
 #lh-cross .lh-note { margin: 0; font-size: 12px; line-height: 1.5; }
 #lh-cross .lh-status { font-size: 12.5px; color: var(--label); }
 #lh-cross .lh-status.bad { color: var(--red); }
 #lh-cross .lh-go { display: flex; gap: 8px; justify-content: flex-end; }
 #lh-cross .lh-abort { font-size: 12px; }
+#lh-cross .lh-go button:disabled { color: var(--unit); }
+
+/* en-route event: a caution page over the map; the playback waits for 1 / 2 / 3 */
+#lh-cross .lh-card { --k: var(--yellow); display: none; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
+  width: min(540px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; padding: 0 14px 10px;
+  background: var(--panel-solid); border: 1px solid var(--edge-hi); box-shadow: 0 0 0 1px var(--keyline); }
+#lh-cross .lh-card.on { display: block; }
+#lh-cross .lh-chead { display: flex; align-items: baseline; gap: 10px; margin: 0 -14px; padding: 7px 14px 6px 16px; background: var(--band); border-bottom: 1px solid var(--rule); box-shadow: inset 3px 0 0 var(--k); }
+#lh-cross .lh-chead h3 { margin: 0; font: 600 14.5px/1.25 var(--ui); color: var(--text); }
+#lh-cross .lh-ctag { flex: none; font: 400 11px var(--num); letter-spacing: 0.04em; color: var(--k); white-space: nowrap; }
+#lh-cross .lh-card p { margin: 10px 0; font-size: 13px; line-height: 1.6; color: var(--text); }
+#lh-cross .lh-opts { display: grid; gap: 6px; }
+#lh-cross .lh-opts button { display: grid; grid-template-columns: 20px 1fr; gap: 10px; align-items: start; width: 100%; padding: 7px 10px 6px; text-align: left; line-height: 1.45; }
+#lh-cross .lh-opts button:hover:not(:disabled) { border-color: var(--cyan); }
+#lh-cross .lh-opts kbd { margin-top: 1px; }
+#lh-cross .lh-opts span { display: grid; gap: 1px; min-width: 0; }
+#lh-cross .lh-opts b { font: 500 13px/1.4 var(--ui); color: var(--text); }
+#lh-cross .lh-opts em { font-style: normal; font-size: 12px; color: var(--label); }
+#lh-cross .lh-opts i { font: normal 400 12px/1.4 var(--num); color: var(--text); }
+#lh-cross .lh-opts i.mid { color: var(--yellow); }
+#lh-cross .lh-opts i.bad { color: var(--red); }
+#lh-cross .lh-opts i.na { color: var(--unit); }
+#lh-cross .lh-opts button:disabled b, #lh-cross .lh-opts button:disabled em { color: var(--unit); }
+#lh-cross .lh-cfoot { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; align-items: baseline; margin-top: 9px; font-size: 11.5px; color: var(--label); }
+#lh-cross .lh-cfoot b { font-weight: 400; }
+#lh-cross .lh-cfoot span { color: var(--unit); }
+#lh-cross .lh-card.nudge .lh-cfoot span { color: var(--yellow); animation: lh-flash 0.9s ease-out; }
+/* the decisions so far, over the foot of the map */
+#lh-cross .lh-log { position: absolute; left: 8px; right: 8px; bottom: 8px; display: grid; gap: 4px; pointer-events: none; }
+#lh-cross .lh-log > div { --k: var(--green); max-width: 560px; padding: 4px 9px 4px 10px; font-size: 12px; line-height: 1.45; background: var(--panel); border: 1px solid var(--rule); box-shadow: inset 2px 0 0 var(--k); }
+#lh-cross .lh-log > div.mid { --k: var(--yellow); }
+#lh-cross .lh-log > div.bad { --k: var(--red); }
+#lh-cross .lh-log b { font-weight: 500; color: var(--text); }
+#lh-cross .lh-log span { margin-left: 8px; color: var(--label); }
+#lh-cross .lh-log p { margin: 0; color: var(--legend); }
+#lh-cross .lh-log > div.bad p { color: var(--red); }
+#lh-cross .lh-log > div.new { animation: lh-flash 1.6s ease-out; }
+#lh-cross .lh-mapw:has(.lh-card.on) .lh-log { display: none; }
 @media (max-width: 760px) {
   #lh-cross .lh-body { grid-template-columns: 1fr; }
   #lh-cross .lh-map { max-height: 52vh; }
+  #lh-cross .lh-card { width: calc(100% - 12px); max-height: calc(100% - 12px); padding: 0 10px 8px; }
+  #lh-cross .lh-chead { margin: 0 -10px; padding-right: 10px; }
+  #lh-cross .lh-log > div:not(:last-child) { display: none; }
 }

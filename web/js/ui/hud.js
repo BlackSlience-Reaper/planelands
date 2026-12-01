@@ -12,6 +12,8 @@ const RADAR_RANGES = [5000, 10000, 20000, 40000, 80000, 160000];
 const _nv = new THREE.Vector3(), _np = new THREE.Vector3(), _nq = new THREE.Quaternion();
 const UI_FACE = 'Bahnschrift, "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif';
 const ASCII = /^[\x20-\x7e°·—]*$/;
+// half-width of the map's far-field picture [m]: the widest range (180 km) around a vehicle 200 km from the runway
+const MAP_FAR_HALF = 420000;
 function mapLabel(c, str, x, y, px, col, align = 'left') {
   if (ASCII.test(str)) { strokeText(c, str, x, y, px, col, align, '400', 'middle', 2); return; }
   c.save();
@@ -69,7 +71,8 @@ export class Hud {
       // water as the land-cover picture below draws it: the water mask, or below sea level (the open sea)
       isWater: (e, n) => terrain.landcoverAt(e, n)[3] > 0.05 || terrain.heightAt(e, n) < 0,
       // the map under the imagery takes the sea colour the imagery has, so its edge off the coast does not show
-      onSea: (rgb) => { this._buildMapImage(rgb); },
+      // ... and the ground beyond the imagery the land colour it has along its rim
+      onSea: (sea, land) => { this._buildMapImage(sea || undefined, land); },
     });
     // wheel over the map: zoom (half-width shown, 6..180 km)
     mapCanvas.addEventListener('wheel', (e) => {
@@ -93,34 +96,53 @@ export class Hud {
     this.dpr = dpr;
   }
 
-  /** the land-cover picture of the whole map; sea: its water colour (the satellite imagery's, once that is known) */
-  _buildMapImage(sea = [22, 52, 78]) {
+  /** the land-cover picture of the whole map; sea: its water colour (the satellite imagery's, once that is known).
+   *  Two pictures: the terrain data's own extent (mapImg), and under it the far field beyond its edge (mapFar: the
+   *  coast and the land the world continues with out there, render/terrain.js farHeightJS) - a flight that starts
+   *  100 km out, or a map zoomed out, has ground under the whole display and not only where the data reaches */
+  _buildMapImage(sea = [22, 52, 78], land = null) {
     const T = this.terrain; if (!T) return;
-    const N = 512, img = document.createElement('canvas');
-    img.width = N; img.height = N;
-    const c = img.getContext('2d');
-    const id = c.createImageData(N, N);
-    const half = T.extent / 2;
-    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-      const e = -half + (i + 0.5) / N * T.extent, n = half - (j + 0.5) / N * T.extent;
-      const h = T.heightAt(e, n), hx = T.heightAt(e + 300, n), hy = T.heightAt(e, n + 300);
-      const lc = T.landcoverAt(e, n);
-      let r, g, b;
-      if (lc[3] > 0.05 || h < 0) { [r, g, b] = sea; }
-      else {
-        const t = Math.min(1, h / 2600);
-        r = 70 + 90 * t; g = 92 + 60 * t; b = 58 + 70 * t;
-        r = r * (1 - lc[0] * 0.45); g = g * (1 - lc[0] * 0.3); b = b * (1 - lc[0] * 0.45);
-        if (lc[1] > 0.3) { r += 18; g += 12; }
-        if (lc[2] > 0.3) { r = g = b = 120; }
-        if (h > 2300) { r = g = b = 225; }
+    const N = 512, ext = T.extent / 2;
+    // (smooth value noise, 0..1: the far field's land is mottled with it, a flat slab of one colour reads as "no map")
+    const hash = (i, j) => { const v = Math.sin(i * 127.1 + j * 311.7) * 43758.5453; return v - Math.floor(v); };
+    const noise = (x, y) => {
+      const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v);
+      return (hash(i, j) * (1 - a) + hash(i + 1, j) * a) * (1 - b) + (hash(i, j + 1) * (1 - a) + hash(i + 1, j + 1) * a) * b;
+    };
+    const paint = (half) => {
+      const img = document.createElement('canvas');
+      img.width = N; img.height = N;
+      const c = img.getContext('2d');
+      const id = c.createImageData(N, N);
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+        const e = -half + (i + 0.5) / N * 2 * half, n = half - (j + 0.5) / N * 2 * half;
+        const h = T.heightAt(e, n), hx = T.heightAt(e + 300, n), hy = T.heightAt(e, n + 300);
+        const lc = T.landcoverAt(e, n);
+        let r, g, b;
+        if (lc[3] > 0.05 || h < 0) { [r, g, b] = sea; }
+        else if (land && (Math.abs(e) >= ext || Math.abs(n) >= ext)) {
+          // beyond the data: the imagery's own land colour, mottled (fields and woods at 30 km and 8 km)
+          const k = 0.85 + 0.12 * noise(e / 30000, n / 30000) + 0.08 * noise(e / 8000 + 7.3, n / 8000 + 1.9), t = Math.min(1, h / 2600);
+          r = land[0] * k + 60 * t; g = land[1] * k + 40 * t; b = land[2] * k + 50 * t;
+          if (h > 2300) { r = g = b = 225; }
+        } else {
+          const t = Math.min(1, h / 2600);
+          r = 70 + 90 * t; g = 92 + 60 * t; b = 58 + 70 * t;
+          r = r * (1 - lc[0] * 0.45); g = g * (1 - lc[0] * 0.3); b = b * (1 - lc[0] * 0.45);
+          if (lc[1] > 0.3) { r += 18; g += 12; }
+          if (lc[2] > 0.3) { r = g = b = 120; }
+          if (h > 2300) { r = g = b = 225; }
+        }
+        const sh = THREE.MathUtils.clamp(1 + ((hx - h) - (hy - h)) * -0.004, 0.6, 1.4);
+        const o = (j * N + i) * 4;
+        id.data[o] = r * sh; id.data[o + 1] = g * sh; id.data[o + 2] = b * sh; id.data[o + 3] = 255;
       }
-      const sh = THREE.MathUtils.clamp(1 + ((hx - h) - (hy - h)) * -0.004, 0.6, 1.4);
-      const o = (j * N + i) * 4;
-      id.data[o] = r * sh; id.data[o + 1] = g * sh; id.data[o + 2] = b * sh; id.data[o + 3] = 255;
-    }
-    c.putImageData(id, 0, 0);
-    this.mapImg = img;
+      c.putImageData(id, 0, 0);
+      return img;
+    };
+    this.mapImg = paint(T.extent / 2);
+    this.mapFarHalf = Math.max(T.extent * 2, MAP_FAR_HALF);
+    this.mapFar = paint(this.mapFarHalf);
   }
 
   pushTrail(pos) {
@@ -758,7 +780,7 @@ export class Hud {
     ctx.setLineDash([]); ctx.lineJoin = 'miter';
     _nq.copy(camera.quaternion).invert();
     for (const m of marks) {
-      const col = m.next ? C.mag : C.dat;
+      const col = m.col || (m.next ? C.mag : C.dat);
       _nv.copy(m.p).sub(camera.position).applyQuaternion(_nq);          // camera frame: x right, y up, -z ahead
       let x = 0, y = 0, off = true;
       if (_nv.z < 0) {
@@ -775,7 +797,7 @@ export class Hud {
       const tag = (cx, cy) => {
         const x0 = Math.round(cx - pw / 2) + 0.5, y0 = Math.round(cy - ph / 2) + 0.5;
         ctx.fillStyle = 'rgba(6, 10, 18, 0.84)'; ctx.fillRect(x0, y0, pw, ph);
-        ctx.strokeStyle = m.next ? 'rgba(255, 76, 245, 0.75)' : '#4a5868'; ctx.lineWidth = 1; ctx.strokeRect(x0, y0, pw, ph);
+        ctx.strokeStyle = m.col || (m.next ? 'rgba(255, 76, 245, 0.75)' : '#4a5868'); ctx.lineWidth = 1; ctx.strokeRect(x0, y0, pw, ph);
         ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText(name, x0 + pad, y0 + ph / 2 + 0.5 * k);
         strokeText(ctx, dist, x0 + pad + nw + gap, y0 + ph / 2, fpx, m.next ? col : C.lbl, 'left', '400', 'middle');
       };
@@ -1022,10 +1044,13 @@ export class Hud {
     const s = W / (2 * R);
     const toPx = (e, n) => [W / 2 + (e - cx) * s, H / 2 - (n - cy) * s];
     // terrain image, dimmed so the symbology reads like a display page laid over a chart
-    const [x0, y0] = toPx(-T.extent / 2, T.extent / 2);
-    c.globalAlpha = 0.62;
+    // (with satellite imagery the land-cover picture is only the sea around it and the ground beyond it: as bright as
+    // the imagery, or its edge shows as a step in the sea)
+    const [x0, y0] = toPx(-T.extent / 2, T.extent / 2), fh = this.mapFarHalf, [fx, fy] = toPx(-fh, fh);
+    // (two opaque pictures, one over the other: without imagery they are dimmed together, once)
+    c.drawImage(this.mapFar, fx, fy, 2 * fh * s, 2 * fh * s);
     c.drawImage(this.mapImg, x0, y0, T.extent * s, T.extent * s);
-    c.globalAlpha = 1;
+    if (!(this.sat && this.sat.levels.length)) { c.globalAlpha = 0.38; c.fillStyle = C.disp; c.fillRect(0, 0, W, H); c.globalAlpha = 1; }
     if (this.sat) {
       c.imageSmoothingQuality = 'high';
       for (const lv of this.sat.levels) {
@@ -1035,6 +1060,7 @@ export class Hud {
     }
     if (opts.reach) this._drawReach(c, toPx, pos, track, opts.reach);
     this._mapOverlays(c, toPx, s, rwy, plan, pos);
+    this._mapHaz(c, toPx, s, pos, opts.haz);
     // orbiter symbol: white outline, black core so it stays visible over the plan lines
     const [px, py] = toPx(pos[0], pos[1]);
     c.save(); c.translate(px, py); c.rotate(track * D2R);
@@ -1050,6 +1076,28 @@ export class Hud {
     c.fillStyle = 'rgba(6, 10, 18, 0.75)'; c.fillRect(W - 20, 4, 16, 16);
     strokeText(c, 'N', W - 12, 17, 11, C.dat, 'center', '400');
     if (cw > 500) { c.font = Hud.CJK; c.textAlign = 'right'; c.fillStyle = C.lbl; c.fillText('滚轮缩放 · 点击或 Esc 收起', W - 10, H - 10); c.textAlign = 'left'; }
+  }
+
+  /** hazards of the flight (sim/hazards.py) on the north-up map, as the radar scope shows them: a storm cell with
+   *  its red core, dashed caution ring and tops [km]; crossing traffic as its TCAS symbol (amber circle: advisory,
+   *  red square: resolution) with its track and its height against the vehicle's in hundreds of metres */
+  _mapHaz(c, toPx, s, pos, haz) {
+    if (!haz) return;
+    for (const cl of haz.cells || []) {
+      const [x, y] = toPx(cl.e, cl.n), r = cl.r * s;
+      c.fillStyle = 'rgba(255, 59, 48, 0.2)'; c.beginPath(); c.arc(x, y, r, 0, 2 * Math.PI); c.fill();
+      c.fillStyle = 'rgba(255, 59, 48, 0.34)'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 2 * Math.PI); c.fill();
+      c.strokeStyle = '#ffe04a'; c.lineWidth = 1.2; c.setLineDash([4, 3]); c.beginPath(); c.arc(x, y, r, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
+      mapLabel(c, `CB ${(cl.top / 1000).toFixed(0)} KM`, x, y, 10, '#ffe04a', 'center');
+    }
+    const tf = haz.traffic;
+    if (tf) {
+      const [x, y] = toPx(tf.e, tf.n), col = tf.ra ? '#ff3b30' : '#ffe04a', a = tf.hdg * D2R, dz = tf.alt - pos[2];
+      c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(a) * 16, y - Math.cos(a) * 16); c.stroke();
+      c.beginPath(); if (tf.ra) c.rect(x - 5, y - 5, 10, 10); else c.arc(x, y, 5, 0, 2 * Math.PI); c.fill();
+      mapLabel(c, `${dz >= 0 ? '+' : '-'}${String(Math.min(99, Math.round(Math.abs(dz) / 100))).padStart(2, '0')}`, x, y + 13, 10, col, 'center');
+    }
   }
 
   /** the glide range (opts.reach: { r, turn, ok } - ok: the runway is inside) as a dashed outline on the map */
@@ -1112,7 +1160,8 @@ export class Hud {
    *  (opts.marks: [{ e, n, name, next }]) - one beyond the range is pinned on the rim in its direction. */
   _drawRadar(c, W, H, kpx, pos, track, rwy, plan, opts) {
     const T = this.terrain, cx = W / 2, cy = H / 2, RP = Math.min(W, H) / 2 - 1, rot = -track * D2R;
-    const marks = opts.marks || [], tgt = marks.find((m) => m.next) || marks[0] || { e: 0, n: 0 };
+    // (hazard marks - a storm cell, traffic - are the view's: the scope draws them itself from opts.haz)
+    const marks = (opts.marks || []).filter((m) => !m.haz), tgt = marks.find((m) => m.next) || marks[0] || { e: 0, n: 0 };
     const dT = Math.hypot(tgt.e - pos[0], tgt.n - pos[1]);
     if (this.mapAuto) {
       const want = RADAR_RANGES.find((r) => r * 0.8 >= dT) || RADAR_RANGES[RADAR_RANGES.length - 1];
@@ -1129,7 +1178,8 @@ export class Hud {
     if (this._rcv.width !== bw || this._rcv.height !== bh) { this._rcv.width = bw; this._rcv.height = bh; }
     o.setTransform(kpx, 0, 0, kpx, 0, 0); o.globalCompositeOperation = 'source-over'; o.clearRect(0, 0, W, H);
     o.save(); o.translate(cx, cy); o.rotate(rot); o.imageSmoothingQuality = 'high';
-    const [x0, y0] = toPx(-T.extent / 2, T.extent / 2);
+    const [x0, y0] = toPx(-T.extent / 2, T.extent / 2), fh = this.mapFarHalf, [fx, fy] = toPx(-fh, fh);
+    o.drawImage(this.mapFar, fx, fy, 2 * fh * s, 2 * fh * s);
     o.drawImage(this.mapImg, x0, y0, T.extent * s, T.extent * s);
     if (this.sat) for (const lv of this.sat.levels) { const [lx, ly] = toPx(lv.e - lv.half, lv.n + lv.half); o.drawImage(lv.canvas, lx, ly, 2 * lv.half * s, 2 * lv.half * s); }
     o.restore();
@@ -1145,6 +1195,13 @@ export class Hud {
       if (!E || now - E.t > 700 || Math.abs(E.half - R * 1.25) > R * 0.2 || Math.hypot(E.e - pos[0], E.n - pos[1]) > R * 0.2) this._echo = this._rainEchoes(opts.rain, pos, R * 1.25, now, E && E.cv);
       const e = this._echo;
       if (e.any) { const [ex, ey] = toPx(e.e - e.half, e.n + e.half); c.globalAlpha = 0.7; c.imageSmoothingEnabled = true; c.drawImage(e.cv, ex, ey, 2 * e.half * s, 2 * e.half * s); c.globalAlpha = 1; }
+    }
+    // thunderstorm cells (sim/hazards.py): the red core of the weather radar, a dashed caution ring at their edge
+    for (const cl of opts.haz?.cells || []) {
+      const [x, y] = toPx(cl.e, cl.n), r = cl.r * s;
+      c.fillStyle = 'rgba(255, 59, 48, 0.2)'; c.beginPath(); c.arc(x, y, r, 0, 2 * Math.PI); c.fill();
+      c.fillStyle = 'rgba(255, 59, 48, 0.34)'; c.beginPath(); c.arc(x, y, r * 0.45, 0, 2 * Math.PI); c.fill();
+      c.strokeStyle = '#ffe04a'; c.lineWidth = 1.2; c.setLineDash([4, 3]); c.beginPath(); c.arc(x, y, r, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
     }
     if (opts.reach) this._drawReach(c, toPx, pos, track, opts.reach);
     this._mapOverlays(c, toPx, s, rwy, plan, pos);
@@ -1176,7 +1233,7 @@ export class Hud {
     const km = (d) => (d >= 9950 ? `${Math.round(d / 1000)} KM` : d >= 1000 ? `${(d / 1000).toFixed(1)} KM` : `${Math.round(d / 10) * 10} M`);
     c.lineJoin = 'miter';
     for (const m of marks) {
-      const col = m.next ? C.mag : C.dat;
+      const col = m.col || (m.next ? C.mag : C.dat);
       let [x, y] = scr(m.e, m.n);
       const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1, far = d > RP * 0.86;
       if (far) { x = cx + dx / d * RP * 0.84; y = cy + dy / d * RP * 0.84; }
@@ -1189,6 +1246,23 @@ export class Hud {
         const tx = far ? x - dx / d * 12 : x + (left ? -10 : 10), ty = far ? y - dy / d * 12 : y;
         mapLabel(c, txt, tx, ty, 10.5, col, far ? 'center' : left ? 'right' : 'left');
       }
+    }
+    // hazards: a cell's name and tops [km], crossing traffic as its TCAS symbol (amber circle: traffic advisory,
+    // red square: resolution) with its track and its height against the vehicle's in hundreds of metres
+    for (const cl of opts.haz?.cells || []) {
+      const [x, y] = scr(cl.e, cl.n);
+      if (Math.hypot(x - cx, y - cy) < RP * 0.9) mapLabel(c, `CB ${(cl.top / 1000).toFixed(0)} KM`, x, y, 10, '#ffe04a', 'center');
+    }
+    const tf = opts.haz?.traffic;
+    if (tf) {
+      let [x, y] = scr(tf.e, tf.n);
+      const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1;
+      if (d > RP * 0.9) { x = cx + dx / d * RP * 0.9; y = cy + dy / d * RP * 0.9; }
+      const col = tf.ra ? '#ff3b30' : '#ffe04a', a = (tf.hdg - track) * D2R, dz = tf.alt - pos[2];
+      c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 1.5;
+      c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(a) * 16, y - Math.cos(a) * 16); c.stroke();
+      c.beginPath(); if (tf.ra) c.rect(x - 5, y - 5, 10, 10); else c.arc(x, y, 5, 0, 2 * Math.PI); c.fill();
+      mapLabel(c, `${dz >= 0 ? '+' : '-'}${String(Math.min(99, Math.round(Math.abs(dz) / 100))).padStart(2, '0')}`, x, y + 13, 10, col, 'center');
     }
     // the vehicle: always in the middle, nose up (white outline, black core)
     c.translate(cx, cy);

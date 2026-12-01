@@ -21,7 +21,10 @@ Model, deliberately one engine type and one law:
   only shut down or flamed out (not ``failed``) can be relit in the air: the windmilling compressor needs
   ``RELIGHT_KEAS`` of airspeed, and there must be fuel at the feed;
 * a fire (sim/incidents.py) burns while the engine runs; shutting the engine down fires its extinguisher,
-  the fire is out ``FIRE_OUT_S`` later and the engine is lost for the flight.
+  the fire is out ``FIRE_OUT_S`` later and the engine is lost for the flight;
+* an engine with a vibration (a bearing on its way out, sim/incidents.py vib) lasts ``vib_left`` more seconds
+  above ``VIB_N`` of spool and then burns; run below that, or shut down and relit when it is needed, it
+  keeps what it has left.
 
 Each engine pushes along the body x axis at its mount (body FRD, metres from the nominal CG): in
 nacelles on the wing roots beside the aft fuselage, 0.6 m below the CG (power gives a small nose-up
@@ -46,6 +49,7 @@ TSFC = 0.0816 / 3600.0     # thrust-specific fuel consumption [kg/(N s)] (0.8 kg
 RHO0 = 1.225
 RELIGHT_KEAS = 170.0       # windmill relight: equivalent airspeed needed [kt]
 FIRE_OUT_S = 4.0           # an engine shut down with a fire: extinguished after this long [s]
+VIB_N = 0.6                # spool above which a vibrating engine wears toward its failure
 # mounts (body FRD, from the nominal CG): left outer, left inner, right inner, right outer
 MOUNTS = np.array([[-8.6, -4.0, 0.6], [-8.6, -2.9, 0.6], [-8.6, 2.9, 0.6], [-8.6, 4.0, 0.6]])
 
@@ -67,6 +71,8 @@ class Engines:
         self.fire = np.zeros(N_ENG, dtype=bool)                # burning (sim/incidents.py)
         self.fire_t = np.zeros(N_ENG)                          # ... for how long [s]
         self._out_t = np.zeros(N_ENG)                          # ... time since its engine was shut down [s]
+        self.vib = np.zeros(N_ENG, dtype=bool)                 # vibrating (sim/incidents.py vib)
+        self.vib_left = np.zeros(N_ENG)                        # ... seconds above VIB_N it still has [s]
         self.thrust = np.zeros(N_ENG)                          # [N]
         self.thr = 0.0                                         # throttle command in use, 0 (idle) .. 1 (full)
         self.flow = 0.0                                        # total fuel flow [kg/s]
@@ -165,6 +171,13 @@ class Engines:
                 if self._out_t[i] >= FIRE_OUT_S:
                     self.fire[i] = False
                     self.events.append(("info", f"engine {i + 1} fire out"))
+        if self.vib.any():
+            for i in np.flatnonzero(self.vib & self.run & (self.n > VIB_N)):
+                self.vib_left[i] -= dt
+                if self.vib_left[i] <= 0.0:
+                    self.vib[i] = False
+                    if self.ignite(i):
+                        self.events.append(("error", f"engine {i + 1} bearing failed - engine fire"))
         target = np.where(self.run, IDLE + (1.0 - IDLE) * self.thr, 0.0)
         tau = np.where(target > self.n, TAU_UP, TAU_DN)
         self.n += (target - self.n) * np.minimum(1.0, dt / tau)
@@ -183,5 +196,6 @@ class Engines:
 
     def telemetry(self) -> dict:
         return {"n": [round(float(v) * 100.0, 1) for v in self.n], "run": [bool(v) for v in self.run],
-                "failed": [bool(v) for v in self.failed], "fire": [bool(v) for v in self.fire], "thrust": [round(float(v) / 1000.0, 1) for v in self.thrust],
+                "failed": [bool(v) for v in self.failed], "fire": [bool(v) for v in self.fire],
+                "vib": [bool(v) for v in self.vib], "vib_left": [round(float(v), 1) for v in self.vib_left], "thrust": [round(float(v) / 1000.0, 1) for v in self.thrust],
                 "total": round(self.total / 1000.0, 1), "thr": round(self.thr, 3), "flow": round(self.flow * 3600.0, 0)}

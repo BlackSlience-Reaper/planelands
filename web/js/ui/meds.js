@@ -1850,6 +1850,9 @@ export class Meds {
     this.syncDock();
     addEventListener('keydown', (e) => {
       if (e.target.closest && e.target.closest('input,select,textarea') || e.ctrlKey || e.metaKey || e.altKey) return;
+      // (a game flight has these keys: N is its map while the windows are hidden, F its OMS engines throughout)
+      const B = document.body.classList;
+      if (B.contains('flightsim') && (e.code === 'KeyF' || !B.contains('fs-full'))) return;
       const w = this.wins.find((x) => `Key${x.spec.hotkey}` === e.code);
       if (w) this.toggle(w.spec.id);
     });

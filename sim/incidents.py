@@ -68,6 +68,34 @@ Two things live here, both owned by the Simulator and stepped with every physics
     feed        the feed valve of one fuel tank fails shut: its fuel only reaches the engines through
                 the transfer pump, and burning from the other tank alone moves the centre of gravity
 
+The vehicle's own systems and structure (all flights):
+
+    prop_leak   a propellant tank leaks (sim/systems.py): hypergolic vapours ignite after PROP_FIRE_S unless the
+                tank is empty by then - dumped, pumped over to the other pod, or burnt in the OMS engines
+    bf_run      body-flap runaway: the auto-trim channel drives the flap to a stop; taking the flap to manual
+                stops it (AUTO: isolated and driven back after a few seconds), the elevons carry the trim
+    gpc         flight-computer restart: no flight director and, on the assisted levels, no path law and no
+                envelope protection until it is back (the stick flies the Orbiter's plain CSS meanwhile)
+    airdata     air-data probe heater failure: no airspeed on the displays for half a minute or more
+    bus         electrical bus undervoltage: the head-up display is off for a while, one APU trips
+    smoke       smoke in the flight deck: the view inside is hazy until it has cleared
+    apu_hot     an APU overheats: shut down it cools and can be started again, left running it seizes
+    crack       a fatigue crack in a wing spar: the load limit drops to N_CRACK g
+    panel       a leading-edge panel works loose: above V_PANEL it tears further (damage with the airspeed)
+    jam         an elevon or the rudder seizes where it is; the other surfaces have to do its work
+    shift       a payload in the bay breaks loose and slides: the CG jumps (only with a payload)
+    brake       one wheel brake fails at touchdown: braking pulls to the other side
+    nws         the nose-wheel steering fails at touchdown
+    vib         jet ferry: an engine vibrates (sim/engines.py) - throttle it back / shut it down, or it burns
+    jet_leak    jet ferry: one fuel tank leaks - feed from it first
+
+And what is in the air around the flight (sim/hazards.py): cell (a thunderstorm on the route), shear (a
+microburst on final), traffic (an airliner on a collision course).
+
+Level 'random' (what the flight-simulator mode asks for): every probability above is scaled by the flight's
+own luck (0.3 .. 2.2, most flights below 1) - a quiet flight now and then, usually one or two things,
+sometimes a bad day.
+
 The tower's messages are events whose text begins with "tower: "; the state they leave (a hold, a closed
 runway, the weather) is in ``tower()`` for the clients.
 """
@@ -125,8 +153,29 @@ LEVELS = {
 # into an engine during the take-off and climb
 POWERED = {"some": {"engine_fail": 0.15, "ingest": 0.15, "hold": 0.2, "engine_out": 0.1, "fire": 0.12, "flameout": 0.14, "feed": 0.12},
            "many": {"engine_fail": 0.4, "ingest": 0.35, "hold": 0.45, "engine_out": 0.25, "fire": 0.3, "flameout": 0.35, "feed": 0.3}}
+# level 'random': the base probabilities (times the flight's luck), and for every level the later additions
+# (MORE, times FACTOR or the luck)
+RANDOM = {"bird": 0.16, "apu_fail": 0.09, "fuel_leak": 0.09, "gear_fault": 0.08, "lightning": 0.7, "tyre": 0.04,
+          "wx": 0.18, "rwy": 0.09, "closed": 0.10, "sb_jam": 0.05, "chute": 0.08}
+RANDOM_PW = {"engine_fail": 0.1, "ingest": 0.1, "hold": 0.18, "engine_out": 0.07, "fire": 0.09, "flameout": 0.1, "feed": 0.09}
+MORE = {"prop_leak": 0.10, "bf_run": 0.07, "gpc": 0.07, "airdata": 0.06, "bus": 0.06, "smoke": 0.05, "apu_hot": 0.09,
+        "crack": 0.05, "panel": 0.06, "brake": 0.07, "nws": 0.05, "jam": 0.05, "shift": 0.3,
+        "cell": 0.30, "cell2": 0.3, "shear": 0.12, "traffic": 0.16, "vib": 0.14, "jet_leak": 0.10}
+FACTOR = {"some": 0.7, "many": 2.0}
+TIMED = ("prop_leak", "bf_run", "gpc", "airdata", "bus", "smoke", "apu_hot", "crack", "panel", "jam", "shift", "traffic")
+TIMED_PW = ("vib", "jet_leak")
 NAMES = ("bird", "lightning", "apu_fail", "fuel_leak", "gear_fault", "tyre", "engine_fail", "ingest",
-         "sb_jam", "chute", "wx", "rwy", "closed", "hold", "engine_out", "fire", "flameout", "feed", "burn")
+         "sb_jam", "chute", "wx", "rwy", "closed", "hold", "engine_out", "fire", "flameout", "feed", "burn",
+         "cell", "shear", "brake", "nws") + TIMED + TIMED_PW
+ENGINE_LOSS = ("engine_fail", "ingest", "engine_out", "fire", "vib")     # incidents that cost an engine for good
+CH_BF = 4                  # body flap channel
+PROP_FIRE_S = 40.0         # s a propellant leak runs before its vapours ignite
+BF_AUTO_S = 5.0            # AUTO: the body-flap runaway is isolated after this long [s]
+N_CRACK = 1.9              # load limit with a cracked wing spar [g]
+V_PANEL = 300.0            # KEAS above which a loose panel tears further (above the autoland's 290 on the glide slope)
+TANK_NAME = {"fwd": "forward", "aft_l": "left aft", "aft_r": "right aft"}
+TANK_PART = {"fwd": "nose", "aft_l": "aft", "aft_r": "aft"}
+SURF_NAME = {0: "left inboard elevon", 1: "left outboard elevon", 2: "right inboard elevon", 3: "right outboard elevon", 5: "rudder"}
 ENGINE_NAME = ("left outer", "left inner", "right inner", "right outer")
 ELEVON_NAME = ("left inboard", "left outboard", "right inboard", "right outboard")
 
@@ -172,7 +221,7 @@ class Incidents:
         self.structure = isinstance(spec, dict)
         spec = spec if isinstance(spec, dict) else {}
         level = str(spec.get("level", "off"))
-        self.level = level if level in LEVELS else "off"
+        self.level = level if level in LEVELS or level == "random" else "off"
         seed = spec.get("seed")
         self.rng = np.random.default_rng(int(seed) if seed is not None else None)
         self.parts = {k: 100.0 for k in PARTS}
@@ -205,6 +254,20 @@ class Incidents:
         self.hold_then = None                # ... and what follows: 'open' | 'divert'
         self.closed = False                  # the site's own runway is closed for good (diverted)
         self._relight = None                 # AUTO: (engine, time) of the relight
+        # the later failures
+        self.law_lost_until = -1.0           # flight computer restarting
+        self.hud_lost_until = -1.0
+        self.smoke_until = -1.0
+        self.bf = None                       # body-flap runaway {state: run | man | hold, to, t, pos0, hold}
+        self.n_limit = N_LIMIT               # load limit (a cracked spar lowers it)
+        self.v_limit = None                  # (KEAS, part): a loose panel
+        self.jam = None                      # seized surface channel
+        self.brake_fail = None               # None | 'armed' | 'left' | 'right'
+        self.nws_fail = None                 # None | 'armed' | 'failed'
+        self._prop_t = {}                    # leaking tank -> time the leak began
+        self._auto = set()                   # what AUTO has already done about them
+        self._trip = {}                      # APU index -> time a lightning strike tripped it (AUTO restarts it)
+        self.wx_kind = None                  # 'storm' | 'front': the weather turn's kind when it is known beforehand
         self.log = []
         self._done = set()
         self._scraped = set()
@@ -214,7 +277,15 @@ class Incidents:
         for w, b, r in zip(self.sim.gear.wheels, self._mu_brake0, self._mu_roll0):
             w.mu_brake, w.mu_roll = b, r
         # the flight's draws, always all of them in this order (the same seed gives the same flight)
-        P = LEVELS[self.level]
+        luck = 1.0
+        if self.level == "random":
+            luck = 0.3 + 1.9 * self.rng.random() ** 2
+            P = {k: v * luck for k, v in RANDOM.items()}
+            Q = {k: v * luck for k, v in RANDOM_PW.items()}
+        else:
+            P, Q = LEVELS[self.level], POWERED.get(self.level)
+            luck = FACTOR.get(self.level, 0.0)
+        self.P, self.luck = P, luck
         u = self.rng.random(8)
         T = max(float(minutes), 0.5) * 60.0
         self.plan = {}
@@ -232,7 +303,6 @@ class Incidents:
         # (and only in addition to) the draws above, so an unpowered flight's incidents are unchanged
         if P is not None and getattr(self.sim, "pwg", None) is not None:
             v = self.rng.random(4)
-            Q = POWERED[self.level]
             if v[0] < Q["engine_fail"]:
                 # a fifth on the take-off roll (at 120..220 KEAS, given as a negative number), the rest in the
                 # climb, more of them low
@@ -254,7 +324,6 @@ class Incidents:
                 self.chute_fail = "armed"
             if getattr(self.sim, "pwg", None) is not None:
                 y = self.rng.random(10)
-                Q = POWERED[self.level]
                 if y[0] < Q["hold"]:
                     self.plan["hold"] = (0.30 + 0.30 * y[1]) * T
                 if y[2] < Q["engine_out"]:
@@ -265,6 +334,59 @@ class Incidents:
                     self.plan["flameout"] = (0.15 + 0.55 * y[7]) * T
                 if y[8] < Q["feed"]:
                     self.plan["feed"] = (0.10 + 0.40 * y[9]) * T
+        # the vehicle's own failures and the hazards in the air (sim/hazards.py), again after everything above
+        if P is not None:
+            z = self.rng.random(36)
+            M = {k: v * luck for k, v in MORE.items()}
+            hz = self.sim.haz
+            times = {"prop_leak": (0.08, 0.5), "bf_run": (0.15, 0.55), "gpc": (0.15, 0.6), "airdata": (0.2, 0.5), "bus": (0.1, 0.6),
+                     "smoke": (0.1, 0.5), "apu_hot": (0.1, 0.5), "crack": (0.05, 0.5), "panel": (0.05, 0.4), "jam": (0.2, 0.4),
+                     "shift": (0.15, 0.5), "traffic": (0.1, 0.4), "vib": (0.2, 0.4), "jet_leak": (0.15, 0.4)}
+            pw = getattr(self.sim, "pwg", None) is not None
+            long = T >= 170.0                 # (room for a cell or a crossing aircraft: not on the approach starts)
+            for i, k in enumerate(TIMED + TIMED_PW):
+                if z[2 * i] >= M[k] or (k in TIMED_PW and not pw) or (k == "traffic" and not long):
+                    continue
+                if k == "shift" and self.sim.sys.payload <= 0.0:
+                    continue
+                a, b = times[k]
+                self.plan[k] = (a + b * z[2 * i + 1]) * T
+            if z[28] < M["brake"]:
+                self.brake_fail = "armed"
+            if z[29] < M["nws"]:
+                self.nws_fail = "armed"
+            if long and z[30] < M["cell"]:
+                self._cell()
+                if z[31] < M["cell2"]:
+                    self._cell()
+            if z[32] < M["shear"]:
+                hz.arm_shear(8.0 + 5.0 * z[33])
+            if self.level == "random":
+                # one engine at most is lost for good on a flight (a failure, a bird, a fire, the bearing of a
+                # vibrating one): on two the vehicle no longer holds its height, and that is no incident to handle
+                lose = [k for k in ENGINE_LOSS if k in self.plan]
+                for k in lose[1:]:
+                    del self.plan[k]
+                # no flight without its incident: where the dice left nothing at all, one of the timed ones, a
+                # microburst or a storm cell after all (drawn always: the same seed gives the same flight)
+                e = self.rng.random(2)
+                live = [k for k, v in self.plan.items() if not (isinstance(v, (bool, np.bool_)) and not v)]
+                if not live and not hz.cells and hz.shear is None and self.brake_fail is None and self.nws_fail is None:
+                    cand = [k for k in TIMED + TIMED_PW if not ((k in TIMED_PW and not pw) or (k == "traffic" and not long)
+                                                                or (k == "shift" and self.sim.sys.payload <= 0.0))]
+                    cand += ["shear"] + (["cell"] if long else [])
+                    k = cand[min(int(e[0] * len(cand)), len(cand) - 1)]
+                    if k == "cell" and not self._cell():
+                        # (no room for a cell between here and the runway: one of the others)
+                        cand.remove("cell")
+                        k = cand[min(int(e[0] * len(cand)), len(cand) - 1)]
+                    if k == "shear":
+                        hz.arm_shear(8.0 + 5.0 * e[1])
+                    elif k == "cell":
+                        pass
+                    else:
+                        a, b = times[k]
+                        self.plan[k] = (a + b * e[1]) * T
 
     # ------------------------------------------------------------------ helpers
     def _log(self, iid, level, text, short):
@@ -354,6 +476,13 @@ class Incidents:
                     self.ignite("aft", f"APU {i + 1} hydrazine leak", "apu")
             else:
                 self._leak_t[i] = 0.0
+        # so do the vapours of a propellant leak, where the tank is
+        for k in list(self._prop_t):
+            if k not in sim.sys.tank_leak:
+                del self._prop_t[k]
+            elif sim.t - self._prop_t[k] > PROP_FIRE_S:
+                self.ignite(TANK_PART[k], f"{TANK_NAME[k]} propellant leak", "prop")
+        prop = {TANK_PART[k] for k in sim.sys.tank_leak}
         if not self.fires:
             return
         stopped = sim.status == "STOPPED" and sim.stop_info is not None
@@ -364,7 +493,8 @@ class Incidents:
                 nxt = FIRE_NEXT.get(part)
                 if nxt is not None:
                     self.ignite(nxt, f"spread from the {PART_NAME[part]}", f["kind"])
-            gone = (stopped and sim.t - sim.stop_info["t"] > FIRE_CREW_S) if f["kind"] == "ground" else not leaking
+            gone = ((stopped and sim.t - sim.stop_info["t"] > FIRE_CREW_S) if f["kind"] == "ground" else
+                    not prop if f["kind"] == "prop" else not leaking)
             if not gone:
                 f["out"] = None
                 continue
@@ -417,7 +547,7 @@ class Incidents:
             what.append("windshield cracked")
         if 1 in effects and self.elevon is None:
             self.elevon = int(rng.integers(4))
-            self.rate_mult[self.elevon] = ELEVON_RATE
+            self.rate_mult[self.elevon] = min(self.rate_mult[self.elevon], ELEVON_RATE)
             sim._apply_systems()
             what.append(f"{ELEVON_NAME[self.elevon]} elevon actuator damaged (rate {ELEVON_RATE * 100:.0f}%)")
         if 2 in effects:
@@ -440,6 +570,7 @@ class Incidents:
         if run:
             i = run[int(rng.integers(len(run)))]
             sim.sys.apu_on[i] = False
+            self._trip[i] = sim.t
             trip = f", APU {i + 1} tripped off"
         self.damage(hit, "lightning strike", HIT["lightning"])
         self._log("lightning", "warn", f"lightning strike: airframe damage {hit:.0f}%, flight director lost for "
@@ -572,6 +703,8 @@ class Incidents:
         if self.wx is not None and not forced:
             return False
         storm = bool(rng.random() < 0.6)
+        if self.wx_kind in ("storm", "front"):
+            storm = self.wx_kind == "storm"            # (a long-haul crossing has already said which it is)
         spd = min(w.base_speed + 5.0 + 7.0 * rng.random(), 16.0 if storm else 13.0)
         d = (w.base_dir + (30.0 + 60.0 * rng.random()) * (1.0 if rng.random() < 0.5 else -1.0)) % 360.0
         turb = min(max(w.base_int, 0.25) + 0.15 + 0.2 * rng.random(), 0.75)
@@ -789,13 +922,17 @@ class Incidents:
         nz = -float(sim.last_Fb[2]) / (sim.sys.mass * G0)
         self._nz += (nz - self._nz) * min(1.0, dt / N_TAU)
         if airborne:
-            e = max(self._nz - N_LIMIT, N_LIMIT_NEG - self._nz, 0.0)
+            e = max(self._nz - self.n_limit, N_LIMIT_NEG - self._nz, 0.0)
             if e > 0.0:
                 self.damage(N_RATE * e * (1.0 + 2.0 * e) * dt, f"overload {self._nz:.1f} g", HIT["overload"])
         env = sim.envelope.out
         if env.get("valid") and env.get("overspeed"):
             over = max(o["eas"] * KT - float(env.get("vmo") or 0.0), 0.0)
             self.damage((OVS_RATE + OVS_PER_KT * over) * dt, "overspeed", HIT["overspeed"])
+        if self.v_limit is not None and airborne:
+            over = o["eas"] * KT - self.v_limit[0]
+            if over > 0.0:
+                self.damage((0.1 + 0.02 * over) * dt, "loose panel", {self.v_limit[1]: 1.0})
         for r in sim.scrape_regions - self._scraped:
             self._scraped.add(r)
             self.damage(SCRAPE_HIT.get(r, 8.0), f"ground contact ({r})", {SCRAPE_PART.get(r, "fuselage"): 1.0})
@@ -815,6 +952,11 @@ class Incidents:
                     if pf > 0.0 and self.rng.random() < pf:
                         side = low or ("gear_l" if self.rng.random() < 0.5 else "gear_r")
                         self.ignite(side, f"hard landing {s:.1f} m/s")
+            if self.brake_fail == "armed":
+                self._brake_fail()
+            if self.nws_fail == "armed":
+                self.nws_fail, self.nws_lost = "failed", True
+                self._log("nws", "warn", "nose-wheel steering failed - hold the centreline with the rudder", "nose-wheel steering failed")
             if self.level != "off" and self.tyre is None:
                 over = td["gs"] * KT > TYRE_LIMIT_KT or s > TYRE_SINK
                 if over:
@@ -825,7 +967,7 @@ class Incidents:
                     self._tyre_fail("chance")
         # ---- incidents
         if self.level != "off":
-            P = LEVELS[self.level]
+            P = self.P
             # powered flights: engine failure (roll: KEAS, climb: AGL) and bird ingestion (AGL) while the engines
             # make the climb, before the cut
             pw = getattr(sim, "pwg", None) is not None and not sim.pw_glide
@@ -893,6 +1035,229 @@ class Incidents:
                 if tk is not None and k not in self._done and sim.t >= tk:
                     if not getattr(self, "_" + k)():
                         self.plan.pop(k)
+        for k in TIMED + (TIMED_PW if pw else ()):
+            tk = self.plan.get(k)
+            if tk is not None and sim.t >= tk:
+                self.plan.pop(k)
+                getattr(self, "_" + k)()
+
+    # ------------------------------------------------------------------ the vehicle's own failures
+    def _prop_leak(self, forced=False):
+        sim, s = self.sim, self.sim.sys
+        ks = [k for k in TANK_NAME if s.tank[k] > 150.0 and k not in s.tank_leak]
+        if not ks:
+            return False
+        k = ks[int(self.rng.integers(len(ks)))]
+        from .systems import PROP_LEAK
+        s.tank_leak[k] = PROP_LEAK
+        self._prop_t[k] = sim.t
+        fix = "dump the forward tank" if k == "fwd" else "dump the aft tanks, pump it over to the other pod or burn it in the OMS engines"
+        self._log("prop_leak", "error", f"propellant leak: {TANK_NAME[k]} tank losing {PROP_LEAK:.0f} kg/s, {s.tank[k]:.0f} kg in it - "
+                                        f"{fix} before the vapours ignite", f"{TANK_NAME[k]} propellant leak")
+        return True
+
+    def _bf_run(self, forced=False):
+        sim = self.sim
+        if self.bf is not None or any(sim.gear.wow):
+            return False
+        lo, hi = sim.geo.limits["bodyflap"]
+        pos = float(sim.act.pos[CH_BF])
+        to = hi if self.rng.random() < 0.5 else lo
+        self.bf = {"state": "run", "to": to, "t": sim.t, "pos0": pos, "hold": pos}
+        self._log("bf_run", "error", f"body flap runaway {'down' if to > pos else 'up'}: the auto-trim channel is driving it to the stop - "
+                                     f"take the body flap to manual and drive it back", "body flap runaway")
+        return True
+
+    def bf_cmd(self, manual: bool):
+        """Simulator._fcs_step: the body-flap position the failed auto-trim channel forces (None: no fault, or the
+        pilot has the flap in manual - that is what stops the runaway)."""
+        b = self.bf
+        if b is None:
+            return None
+        sim = self.sim
+        if manual:
+            if b["state"] != "man":
+                b["state"] = "man"
+                sim.event("info", "body flap in manual: the runaway is stopped")
+                self._dirty = True
+            return None
+        if b["state"] == "run":
+            if sim.mode == "AUTO" and sim.t - b["t"] > BF_AUTO_S:
+                b["state"] = "hold"
+                sim.event("info", "body flap runaway stopped: auto-trim isolated, flap driven back (automatic)")
+                self._dirty = True
+                return b["hold"]
+            return b["to"]
+        if b["state"] == "man":           # handed back to the dead channel: the flap stays where it was left
+            b["state"], b["hold"] = "hold", float(sim.act.pos[CH_BF])
+        return b["hold"]
+
+    @property
+    def law_lost(self):
+        return self.sim.t < self.law_lost_until
+
+    @property
+    def hud_lost(self):
+        return self.sim.t < self.hud_lost_until
+
+    def _gpc(self, forced=False):
+        sim = self.sim
+        dur = 18.0 + 14.0 * self.rng.random()
+        self.law_lost_until = sim.t + dur
+        self.fd_lost_until = max(self.fd_lost_until, sim.t + dur)
+        self._log("gpc", "error", f"flight computer fault: restart takes {dur:.0f} s - no flight director and no envelope protection until then",
+                  "flight computer restart")
+        return True
+
+    def _airdata(self, forced=False):
+        dur = 30.0 + 30.0 * self.rng.random()
+        self.airdata_until = max(self.airdata_until, self.sim.t + dur)
+        self._log("airdata", "warn", f"air-data probe heater failed: airspeed lost for {dur:.0f} s", "air-data probe failure")
+        return True
+
+    def _bus(self, forced=False):
+        sim = self.sim
+        dur = 18.0 + 14.0 * self.rng.random()
+        self.hud_lost_until = sim.t + dur
+        run = self._running_apus()
+        trip = ""
+        if len(run) > 1:
+            i = run[int(self.rng.integers(len(run)))]
+            sim.sys.apu_on[i] = False
+            trip = f", APU {i + 1} tripped off"
+        self._log("bus", "error", f"main bus undervoltage: head-up display off for {dur:.0f} s{trip}", "electrical bus fault")
+        return True
+
+    def _smoke(self, forced=False):
+        dur = 35.0 + 25.0 * self.rng.random()
+        self.smoke_until = self.sim.t + dur
+        self._log("smoke", "warn", f"smoke in the flight deck (avionics bay) - clears in about {dur:.0f} s", "smoke in the flight deck")
+        return True
+
+    def _apu_hot(self, forced=False):
+        s = self.sim.sys
+        run = [i for i in self._running_apus() if s.apu_hot[i] is None and s.apu_leak[i] <= 1.0]
+        if not run:
+            return False
+        i = run[int(self.rng.integers(len(run)))]
+        s.apu_hot[i] = [0.0, 0.0]
+        from .systems import APU_COOL, APU_HOT_FAIL
+        self._log("apu_hot", "warn", f"APU {i + 1} exhaust temperature high - shut it down to cool for {APU_COOL:.0f} s, "
+                                     f"running it seizes in {APU_HOT_FAIL:.0f} s", f"APU {i + 1} overheat")
+        return True
+
+    def _crack(self, forced=False):
+        if self.n_limit < N_LIMIT:
+            return False
+        part = "wing_l" if self.rng.random() < 0.5 else "wing_r"
+        self.n_limit = N_CRACK
+        self.damage(12.0, "fatigue crack", {part: 1.0})
+        self._log("crack", "error", f"fatigue crack in the {PART_NAME[part]} spar: load limit down to {N_CRACK:.1f} g - "
+                                    f"gentle turns, gentle pull-up", f"{PART_NAME[part]} spar crack")
+        return True
+
+    def _panel(self, forced=False):
+        if self.v_limit is not None:
+            return False
+        part = ("wing_l", "wing_r", "nose")[int(self.rng.integers(3))]
+        self.v_limit = (V_PANEL, part)
+        self.damage(6.0, "loose panel", {part: 1.0})
+        self._log("panel", "warn", f"{PART_NAME[part]} leading-edge panel loose: above {V_PANEL:.0f} KEAS it tears further - keep the speed down",
+                  f"{PART_NAME[part]} panel loose")
+        return True
+
+    def _jam(self, forced=False):
+        sim = self.sim
+        if self.jam is not None or any(sim.gear.wow):
+            return False
+        c = (0, 1, 2, 3, 5)[int(self.rng.integers(5))]
+        self.jam = c
+        self.rate_mult[c] = 0.0
+        sim._apply_systems()
+        self._log("jam", "error", f"{SURF_NAME[c]} actuator seized at {math.degrees(float(sim.act.pos[c])):+.0f} deg - "
+                                  f"the other surfaces carry its share", f"{SURF_NAME[c]} seized")
+        return True
+
+    def _shift(self, forced=False):
+        s = self.sim.sys
+        if s.payload <= 0.0:
+            return False
+        d = (1.2 + 0.8 * self.rng.random()) * (1.0 if self.rng.random() < 0.5 else -1.0)
+        s.payload_x += d
+        dx, _ = s.cg
+        self._log("shift", "error", f"payload broke loose and slid {abs(d):.1f} m {'forward' if d > 0 else 'aft'} in the bay: "
+                                    f"CG now {dx:+.2f} m - re-trim with the propellant", "payload shifted")
+        return True
+
+    def _traffic(self, forced=False):
+        return self.sim.haz.arm_traffic()
+
+    def _cell(self, forced=False):
+        sim = self.sim
+        c = sim.haz.add_cell(self.rng, forced)
+        if c is None:
+            if forced:
+                sim.event("warn", "incident cell: no room for a cell on the rest of this flight")
+            return False
+        rel = c["c"] - sim.x[0:2]
+        brg = math.degrees(math.atan2(rel[0], rel[1])) % 360.0
+        self._say("cell", f"weather radar - thunderstorm cell bearing {brg:03.0f}, {np.linalg.norm(rel) / 1000.0:.0f} km, "
+                          f"{2.0 * c['r'] / 1000.0:.0f} km across, tops {c['top']:.0f} m")
+        return True
+
+    def _shear(self, forced=False):
+        return self.sim.haz.arm_shear(8.0 + 5.0 * self.rng.random())
+
+    def _brake(self, forced=False):
+        if self.brake_fail is not None:
+            return False
+        if any(self.sim.gear.wow):
+            self._brake_fail()
+        else:
+            self.brake_fail = "armed"
+        return True
+
+    def _brake_fail(self):
+        side = "left" if self.rng.random() < 0.5 else "right"
+        if self.tyre == side:
+            side = "right" if side == "left" else "left"
+        self.brake_fail = side
+        self.sim.gear.wheels[1 if side == "left" else 2].mu_brake = 0.0
+        other = "right" if side == "left" else "left"
+        self._log("brake", "error", f"{side} wheel brake failed - braking pulls {other}: hold the centreline with the rudder",
+                  f"{side} brake failed")
+
+    def _nws(self, forced=False):
+        if self.nws_fail is not None:
+            return False
+        self.nws_fail = "armed"
+        return True
+
+    def _vib(self, forced=False):
+        e = self.sim.eng
+        run = [i for i in self._running_engines() if not e.vib[i] and not e.fire[i]]
+        if not run:
+            return False
+        i = run[int(self.rng.integers(len(run)))]
+        e.vib[i] = True
+        e.vib_left[i] = 50.0 + 50.0 * self.rng.random()
+        self._log("vib", "warn", f"engine {i + 1} ({ENGINE_NAME[i]}) vibration high - below 60 % it holds, at power it fails in "
+                                 f"about {e.vib_left[i]:.0f} s", f"engine {i + 1} vibration")
+        return True
+
+    def _jet_leak(self, forced=False):
+        s = self.sim.sys
+        if s.jet_cap <= 0.0 or s.jet_leak is not None:
+            return False
+        k = "a" if self.rng.random() < 0.5 else "f"
+        if s.jet_t[k] < 300.0:
+            return False
+        s.jet_leak = k
+        from .systems import JET_LEAK
+        name = "aft" if k == "a" else "forward"
+        self._log("jet_leak", "error", f"fuel leak: {name} fuel tank losing {JET_LEAK:.1f} kg/s, {s.jet_t[k]:.0f} kg in it - feed from that tank first",
+                  f"{name} fuel tank leak")
+        return True
 
     def _too_late(self):
         """The approach has begun: the tower sends nobody anywhere else any more."""
@@ -914,10 +1279,50 @@ class Incidents:
                 self._hold_end(f"fuel {sim.sys.jet:.0f} kg - runway cleared for you, cleared for the approach")
             elif sim.t >= self.hold_until:
                 self._hold_end()
+        auto = sim.mode == "AUTO"
+        s = sim.sys
+        if auto and self.structure:
+            # the autopilot's flight engineer: dumps a leaking tank, rests an overheating APU
+            for k, t0 in self._prop_t.items():
+                if sim.t - t0 > 6.0 and ("leak", k) not in self._auto and s.dump_ok:
+                    self._auto.add(("leak", k))
+                    s.command({"dump_fwd": True} if k == "fwd" else {"dump_aft": True})
+                    sim.event("info", f"{TANK_NAME[k]} tank dump started (automatic)")
+            for i, t0 in list(self._trip.items()):
+                if sim.t - t0 > 8.0:
+                    del self._trip[i]
+                    if not s.apu_on[i] and not s.apu_failed[i] and s.apu_fuel[i] > 0.0:
+                        s.apu_on[i] = True
+                        sim.event("info", f"APU {i + 1} restarted (automatic)")
+            for i in range(3):
+                hot = s.apu_hot[i]
+                if hot is not None and s.apu_on[i] and hot[0] > 5.0:
+                    s.apu_on[i] = False
+                    self._auto.add(("hot", i))
+                    sim.event("info", f"APU {i + 1} shut down to cool (automatic)")
+                elif hot is None and ("hot", i) in self._auto and not s.apu_failed[i]:
+                    self._auto.discard(("hot", i))
+                    s.apu_on[i] = True
+                    sim.event("info", f"APU {i + 1} restarted (automatic)")
         e = getattr(sim, "eng", None)
         if e is None or not e.active:
             return
-        auto = sim.mode == "AUTO"
+        if auto:
+            for i in np.flatnonzero(e.vib & e.run):
+                if e.vib_left[i] < 25.0:
+                    e.shutdown(int(i))
+                    sim.event("warn", f"engine {i + 1} shut down (vibration)")
+            if s.jet_leak is not None and s.feed_fault is None:
+                want = "fwd" if s.jet_leak == "f" else "aft"
+                if s.feed != want and s.jet_t[s.jet_leak] > 50.0:
+                    s.feed = want
+                    self._auto.add("jetleak")
+                    sim.event("info", f"fuel feed -> {want} (automatic: the leaking tank first)")
+            elif "jetleak" in self._auto:
+                self._auto.discard("jetleak")
+                s.feed = "both"
+        if s.jet_leak is not None and s.feed != "both" and s.jet_usable <= 0.0 and s.jet > 1.0 and auto:
+            s.feed = "both"
         for i in range(len(e.run)):
             if not e.fire[i]:
                 continue
@@ -935,7 +1340,6 @@ class Incidents:
             if not e.run[i] and not e.failed[i]:
                 why = e.relight(i, sim.obs["eas"] * KT, sim.sys.jet_usable)
                 sim.event("info" if why is None else "warn", f"engine {i + 1} relit" if why is None else f"engine {i + 1} relight failed: {why}")
-        s = sim.sys
         if auto and s.feed_fault is not None and s.jet_cap > 0.0 and e.run.any():
             # the autopilot's flight engineer: keeps the feeding tank supplied through the transfer pump
             src = s.feed_fault
@@ -959,6 +1363,14 @@ class Incidents:
                 "crack": self.crack, "airdata_bad": bool(self.airdata_bad), "fd_lost": bool(self.fd_lost),
                 "gear_fault": self.gear_state == "stuck", "tyre": self.tyre, "elevon": self.elevon,
                 "sb_jam": bool(self.sb_jam), "chute_fail": self.chute_fail == "failed",
+                # the later failures: computer restart (no path law / protections), head-up display, smoke, body flap
+                # (run | man | hold), load and speed limits of a damaged structure, seized surface, brake side
+                "law_lost": bool(self.law_lost), "hud_lost": bool(self.hud_lost), "smoke": bool(self.sim.t < self.smoke_until),
+                "bf_run": None if self.bf is None else self.bf["state"],
+                "n_limit": self.n_limit if self.n_limit < N_LIMIT else None,
+                "v_limit": None if self.v_limit is None else {"keas": self.v_limit[0], "part": self.v_limit[1]},
+                "jam": self.jam, "brake_fail": self.brake_fail if self.brake_fail in ("left", "right") else None,
+                "luck": round(self.luck, 2),
                 # the damaged elevon's actual rate as a fraction of its normal one (hydraulics included)
                 "elevon_rate": (None if self.elevon is None else
                                 round(float(self.sim.act.rate[self.elevon] / self.sim._act_rate0[self.elevon]), 3)),

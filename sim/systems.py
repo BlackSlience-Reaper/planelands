@@ -9,9 +9,21 @@ The orbiter lands without engines, but two kinds of fuel still decide whether it
   (about 8 s to full pressure); a dry tank is the end of that system.  With fewer systems the
   surfaces move more slowly, with none they do not move at all.
 * **RCS / OMS propellant** left after the deorbit: one tank in the nose (forward RCS) and one in each
-  aft pod.  It is ballast now: it sets the landing weight and, because the tanks sit far from the
-  centre of gravity, where that centre is.  Dumping the forward or the aft tanks moves the CG along
-  the fuselage, the crossfeed between the pods moves it sideways.
+  aft pod.  It is ballast - it sets the landing weight and, because the tanks sit far from the
+  centre of gravity, where that centre is: dumping the forward or the aft tanks moves the CG along
+  the fuselage, the crossfeed between the pods moves it sideways.  And it is still propellant:
+
+  - the two **OMS engines** (one in each aft pod, fed from that pod's tank) can be fired in the glide.
+    26.7 kN each in vacuum; in the air the back pressure on a nozzle built for vacuum takes up to half
+    of it (``oms_lapse``).  Against ~200 kN of drag that is no engine to fly on, but it is the only
+    energy a glider can add: a minute and a half of burn stretches the glide by several kilometres -
+    more the faster the vehicle still flies (thrust x speed), so it is worth most early and high;
+  - the **reaction jets** take over the attitude when all hydraulics are gone (Simulator._rcs_step):
+    far too weak to fly an approach with, enough to hold the wings level until an APU is back.  They
+    draw on the forward and the aft tanks.
+
+  So a kilogram dumped for the weight or the CG is a kilogram that is missing when the runway turns
+  out to be a few kilometres too far, and a pod burnt empty for the range no longer balances the nose.
 
 Managing that load is a procedure, not a switch:
 
@@ -46,6 +58,8 @@ APU_IDLE = 1.3 / 60.0      # kg/s at no hydraulic load (about 3 lb/min)
 APU_LOAD = 3.2 / 60.0      # kg/s more at full hydraulic demand, shared by the running units
 APU_SPOOL = 8.0            # s from start to full pressure (and about as long to run down)
 APU_LOW = 1.5             # kg: low-fuel caution (well under a minute of running)
+APU_HOT_FAIL = 45.0       # s an overheating unit (sim/incidents.py apu_hot) survives running ...
+APU_COOL = 30.0           # ... and how long it has to stay shut down to be usable again
 RATE_BY_SYSTEMS = (0.0, 0.45, 0.8, 1.0)     # surface rate capability with 0 / 1 / 2 / 3 hydraulic systems
 
 # tanks: capacity, nominal load (kg) and position relative to the nominal CG (m; x forward, y right)
@@ -61,6 +75,17 @@ DUMP_AFT = 40.0            # kg/s through the aft dump, both pods together (each
 XFEED_RATE = 25.0          # kg/s from one pod to the other (same remark)
 DUMP_MIN_AGL = 1500.0      # m above the ground: below it, and with the gear down, the dump valves are locked
 MAX_LANDING = 104000.0     # kg: maximum landing weight (the Orbiter's 230 000 lb)
+# OMS engines: one per aft pod, each burning its own pod's propellant
+OMS_T = 26700.0            # N: vacuum thrust of one engine
+OMS_FLOW = OMS_T / (316.0 * 9.80665)    # kg/s of one engine (specific impulse 316 s): 8.6 kg/s
+OMS_PODS = ("aft_l", "aft_r")
+# reaction jets as the attitude backup without hydraulics: moment authority about the body axes [N m]
+# (aft jets 3.87 kN at ~3.5 m for roll, forward + aft jets at ~12 m for pitch and yaw) and the flow at
+# full demand on one axis [kg/s]
+RCS_M = (27000.0, 140000.0, 140000.0)
+RCS_FLOW = 2.8
+PROP_LEAK = 7.0            # kg/s out of a leaking propellant tank (sim/incidents.py prop_leak)
+JET_LEAK = 3.5             # kg/s out of a leaking jet-fuel tank (jet_leak)
 PAYLOAD_X = -3.2           # m: a payload sits in the aft half of the bay
 JET_CAP = 9500.0           # kg of jet fuel of the powered orbiter (sim/engines.py; empty in an unpowered flight) ...
 JET_X = {"f": 3.0, "a": -5.0}   # ... in two bay tanks of JET_CAP / 2, ahead of and behind the CG [m]: fed from both
@@ -113,6 +138,13 @@ PRESETS = {
 }
 
 
+def oms_lapse(p_amb: float) -> float:
+    """Thrust of an OMS engine in air of pressure p_amb [Pa] as a fraction of its vacuum thrust: the
+    nozzle (area ratio 55) is over-expanded anywhere in the atmosphere, its flow separates and the back
+    pressure works on the exit - nearly all of the thrust above 20 km, half of it below 7 km."""
+    return 1.0 - 0.5 * min(1.0, max(p_amb, 0.0) / 40000.0)
+
+
 def _scale(minutes):
     """Share of a preset's off-nominal load given to a flight of this expected length."""
     if minutes is None:
@@ -154,6 +186,18 @@ class Systems:
         self.xfeed = 0                            # +1: left pod -> right pod, -1: right -> left
         self.dump_ok = True                       # dump valves free (above DUMP_MIN_AGL, gear up)
         self.dumped = 0.0                         # kg dumped in this flight
+        # OMS engines (switch, thrust [N] of each, propellant burnt), the reaction-jet backup, leaks
+        self.oms = False
+        self.oms_thrust = [0.0, 0.0]
+        self.oms_burnt = 0.0
+        self.oms_ok = True                        # interlock: airborne (Simulator.step)
+        self.rcs_on = False                       # the jets are holding the attitude (no hydraulics)
+        self.rcs_burnt = 0.0
+        self.tank_leak = {}                       # tank -> kg/s (sim/incidents.py prop_leak)
+        self.leaked = 0.0
+        self.payload_x = PAYLOAD_X                # where the payload sits (shift: it has moved)
+        self.apu_hot = [None, None, None]         # an overheating unit: [s run hot, s cooling]
+        self.jet_leak = None                      # 'f' | 'a': that jet tank leaks
         self.demand = 0.0                         # hydraulic demand 0..1 (filtered)
         self.burn = 0.0                           # total APU fuel flow [kg/s]
         self.events = []
@@ -233,6 +277,16 @@ class Systems:
             for i, v in enumerate(apu[:3]):
                 if v is not None:
                     self.apu_on[i] = bool(v)
+        if msg.get("oms") is not None:
+            want = bool(msg["oms"])
+            if want and not self.oms_ok:
+                self.events.append(("warn", "OMS ignition inhibited: on the ground"))
+            elif want and not any(self.tank[k] > 0.0 for k in OMS_PODS):
+                self.events.append(("warn", "OMS ignition: no propellant in the aft pods"))
+            elif want != self.oms:
+                self.oms = want
+                self.events.append(("info", f"OMS engines on: {self.tank['aft_l'] + self.tank['aft_r']:.0f} kg in the aft pods"
+                                    if want else f"OMS engines off: {self.oms_burnt:.0f} kg burnt"))
         for key in ("dump_fwd", "dump_aft"):
             if msg.get(key) is None:
                 continue
@@ -279,7 +333,7 @@ class Systems:
         m = self.mass
         dx = sum((self.tank[k] - t["nom"]) * t["x"] for k, t in TANKS.items())
         if self.payload > 0.0:
-            dx += self.payload * PAYLOAD_X
+            dx += self.payload * self.payload_x
         if self.jet > 0.0:
             dx += self.jet_t["f"] * JET_X["f"] + self.jet_t["a"] * JET_X["a"]
         dx /= m
@@ -289,7 +343,8 @@ class Systems:
     @property
     def nominal(self) -> bool:
         return (all(abs(self.tank[k] - t["nom"]) < 1e-6 for k, t in TANKS.items())
-                and not (self.dump_fwd or self.dump_aft or self.xfeed) and self.jet <= 0.0 and self.payload <= 0.0)
+                and not (self.dump_fwd or self.dump_aft or self.xfeed or self.oms or self.tank_leak)
+                and self.jet <= 0.0 and self.payload <= 0.0)
 
     def cg_state(self) -> str:
         dx, dy = self.cg
@@ -320,9 +375,26 @@ class Systems:
                                ("error", f"brake energy limit exceeded ({self.brake_heat * 100:.0f}%): the brakes are fading"))
 
     # ------------------------------------------------------------------ time step
-    def step(self, dt: float, demand: float, agl: float | None = None, gear_down: bool = False):
+    def rcs_use(self, dt: float, duty: float) -> float:
+        """The reaction jets fired with ``duty`` (sum of the three axes' demands, each 0..1) for dt: the
+        propellant comes out of the forward tank and the two aft tanks alike.  Returns the share of the
+        demand the tanks could feed (0: empty)."""
+        ks = [k for k in TANKS if self.tank[k] > 0.0]
+        self.rcs_on = bool(ks) and duty > 0.0
+        if not ks or duty <= 0.0:
+            return 0.0 if not ks else 1.0
+        q = RCS_FLOW * duty * dt / len(ks)
+        for k in ks:
+            d = min(q, self.tank[k])
+            self.tank[k] -= d
+            self.rcs_burnt += d
+        return len(ks) / len(TANKS)
+
+    def step(self, dt: float, demand: float, agl: float | None = None, gear_down: bool = False,
+             p_amb: float = 0.0, airborne: bool = True):
         """demand: hydraulic demand 0..1 (how hard the surfaces are being moved); agl [m] and the gear
-        command decide whether the dump valves are free (None: always, the legacy caller)."""
+        command decide whether the dump valves are free (None: always, the legacy caller); p_amb [Pa]
+        and airborne: for the OMS engines."""
         self.demand += (max(0.0, min(1.0, demand)) - self.demand) * min(1.0, dt / 0.5)
         running = [self.apu_on[i] and self.apu_fuel[i] > 0.0 and not self.apu_failed[i] for i in range(3)]
         n = sum(running)
@@ -334,6 +406,25 @@ class Systems:
                 self.apu_leak[i] = 1.0
                 if self.apu_fuel[i] > 0.0:
                     self.events.append(("info", f"APU {i + 1} isolated: fuel leak stopped at {self.apu_fuel[i]:.1f} kg"))
+            hot = self.apu_hot[i]
+            if hot is not None and (self.apu_failed[i] or self.apu_fuel[i] <= 0.0):
+                self.apu_hot[i] = hot = None           # (a unit that cannot run again has nothing left to cool for)
+            if hot is not None:
+                # an overheating unit: left running it fails for good, shut down it cools and can run again
+                if running[i]:
+                    hot[0] += dt
+                    hot[1] = 0.0
+                    if hot[0] >= APU_HOT_FAIL:
+                        self.apu_hot[i] = None
+                        self.apu_on[i] = False
+                        self.apu_failed[i] = True
+                        running[i] = False
+                        self.events.append(("error", f"APU {i + 1} overheated and seized - hydraulic system {i + 1} lost"))
+                else:
+                    hot[1] += dt
+                    if hot[1] >= APU_COOL and not self.apu_failed[i]:
+                        self.apu_hot[i] = None
+                        self.events.append(("info", f"APU {i + 1} cooled down - restart possible"))
             if running[i]:
                 rate = (APU_IDLE + APU_LOAD * self.demand / n) * self.apu_leak[i]
                 self.apu_fuel[i] = max(0.0, self.apu_fuel[i] - rate * dt)
@@ -368,6 +459,38 @@ class Systems:
                 self.dump_aft = False
                 self.events.append(("info", "aft propellant dump complete: tanks empty"))
         self.dumped += m0 - sum(self.tank.values())
+        # a leaking tank: until it is empty (dumping it or pumping it over to the other pod gets there sooner)
+        for k in list(self.tank_leak):
+            q = min(self.tank_leak[k] * dt, self.tank[k])
+            self.tank[k] -= q
+            self.leaked += q
+            if self.tank[k] <= 0.0:
+                del self.tank_leak[k]
+                self.events.append(("info", f"propellant leak over: {k} tank empty"))
+        # OMS engines: each burns its own pod
+        self.oms_ok = bool(airborne)
+        if self.oms and not airborne:
+            self.oms = False
+            self.events.append(("info", f"OMS engines off (on the ground): {self.oms_burnt:.0f} kg burnt"))
+        self.oms_thrust = [0.0, 0.0]
+        if self.oms:
+            lap = oms_lapse(p_amb)
+            for i, k in enumerate(OMS_PODS):
+                q = min(OMS_FLOW * dt, self.tank[k])
+                if q <= 0.0:
+                    continue
+                self.tank[k] -= q
+                self.oms_burnt += q
+                self.oms_thrust[i] = OMS_T * lap * q / (OMS_FLOW * dt)
+            if not any(self.tank[k] > 0.0 for k in OMS_PODS):
+                self.oms = False
+                self.events.append(("warn", f"OMS engines out: aft pods empty ({self.oms_burnt:.0f} kg burnt)"))
+        if self.jet_leak is not None and self.jet_cap > 0.0:
+            k = self.jet_leak
+            self.jet_t[k] = max(0.0, self.jet_t[k] - JET_LEAK * dt)
+            if self.jet_t[k] <= 0.0:
+                self.jet_leak = None
+                self.events.append(("info", f"fuel leak over: {'forward' if k == 'f' else 'aft'} fuel tank empty"))
         if self.xfeed:
             src, dst = ("aft_l", "aft_r") if self.xfeed > 0 else ("aft_r", "aft_l")
             q = min(XFEED_RATE * dt, self.tank[src], TANKS[dst]["cap"] - self.tank[dst])
@@ -406,12 +529,14 @@ class Systems:
         if self.jet_cap > 0.0:
             out["jet"] = {"fuel": self.jet, "cap": self.jet_cap, "low": bool(self.jet < JET_LOW),
                           "tanks": dict(self.jet_t), "cap_t": 0.5 * self.jet_cap, "feed": self.feed,
-                          "feed_fault": self.feed_fault, "xfer": int(self.xfer), "usable": self.jet_usable}
+                          "feed_fault": self.feed_fault, "xfer": int(self.xfer), "usable": self.jet_usable,
+                          "leak": self.jet_leak}
         return out
 
     def _moves(self, m):
         """How the CG moves per second with each valve open (x, y) [m/s]: the arrows of the CG plot."""
-        return {"dump_fwd": [-DUMP_FWD * TANKS["fwd"]["x"] / m, 0.0],
+        return {"oms": [-2.0 * OMS_FLOW * TANKS["aft_l"]["x"] / m, 0.0],
+                "dump_fwd": [-DUMP_FWD * TANKS["fwd"]["x"] / m, 0.0],
                 "dump_aft": [-DUMP_AFT * TANKS["aft_l"]["x"] / m, 0.0],
                 "xfeed": [0.0, XFEED_RATE * (TANKS["aft_r"]["y"] - TANKS["aft_l"]["y"]) / m],
                 "xfer": [JET_XFER * (JET_X["a"] - JET_X["f"]) / m, 0.0]}
@@ -423,6 +548,9 @@ class Systems:
             "apu": [{"fuel": self.apu_fuel[i], "pct": 100.0 * self.apu_fuel[i] / APU_CAP, "on": bool(self.apu_on[i]),
                      "p": self.apu_p[i], "dead": bool(self.apu_fuel[i] <= 0.0 or self.apu_failed[i]),
                      "failed": bool(self.apu_failed[i]), "leak": bool(self.apu_leak[i] > 1.0),
+                     # overheating: seconds left before it seizes (running) / until it has cooled (shut down)
+                     "hot": (None if self.apu_hot[i] is None else
+                             {"left": APU_HOT_FAIL - self.apu_hot[i][0], "cool": APU_COOL - self.apu_hot[i][1]}),
                      # minutes left at the present flow of this unit
                      "min": (self.apu_fuel[i] / max(self.flow[i] or self.burn / max(sum(
                                  1 for j in range(3) if self.apu_on[j] and self.apu_fuel[j] > 0.0
@@ -437,6 +565,11 @@ class Systems:
             "dump_ok": bool(self.dump_ok), "dump_floor": DUMP_MIN_AGL,
             "rates": {"dump_fwd": DUMP_FWD, "dump_aft": DUMP_AFT, "xfeed": XFEED_RATE, "xfer": JET_XFER},
             "dumped": self.dumped, "payload": self.payload,
+            # the OMS engines (thrust [kN] of each, seconds of burn left in each pod) and the reaction-jet backup
+            "oms": {"on": bool(self.oms), "ok": bool(self.oms_ok), "thrust": [round(t / 1000.0, 1) for t in self.oms_thrust],
+                    "left": [self.tank[k] / OMS_FLOW for k in OMS_PODS], "burnt": self.oms_burnt, "flow": OMS_FLOW},
+            "rcs": {"on": bool(self.rcs_on), "burnt": self.rcs_burnt},
+            "leak": sorted(self.tank_leak), "leaked": self.leaked,
             # landing weight (the jet fuel left is not counted: it is burnt or cut off before the landing)
             "mass": m, "mass_ldg": m - self.jet, "mass_max": MAX_LANDING, "heavy": bool(m - self.jet > MAX_LANDING),
             "cg": {"x": dx, "y": dy, "state": self.cg_state(), "x_lim": list(CG_X_LIMIT), "y_lim": CG_Y_LIMIT,
